@@ -123,6 +123,8 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, env = pro
     ok: true, mail: mailIngesteld(mailConfig(inst(), env)), mailproviders: MAILPROVIDERS,
     adressen: String(env.APP_ADRESSEN || '').split(/[\s,]+/).filter((a) => /^https?:\/\/[\w.:\-\[\]]+$/.test(a)), onderdelen: ONDERDELEN, uitgaveOnderdelen: UITGAVE_ONDERDELEN,
     categorieen: CATEGORIEEN, betaalwijzen: BETAALWIJZEN, vandaag: vandaag(),
+    // De gebruiker is de eigenaar uit Instellingen; de app spreekt haar aan met haar voornaam
+    gebruiker: String(inst().eigenaar || '').trim().split(/\s+/)[0] || '',
   })));
 
   // ---------- Instellingen ----------

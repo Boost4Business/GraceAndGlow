@@ -112,6 +112,7 @@ test('mailinstellingen: wachtwoord nooit terug, nette fout bij onbereikbare serv
   // leeg wachtwoord laat bestaand wachtwoord staan
   assert.equal((await api('PUT', '/api/instellingen', { smtp_pass: '' })).body.smtp_pass_ingesteld, true);
   assert.equal((await api('GET', '/api/me')).body.mail, true);
+  assert.equal((await api('GET', '/api/me')).body.gebruiker, 'Almiralda');
   const r = await api('POST', '/api/mail/test', {});
   assert.equal(r.status, 502);
   assert.match(r.body.fout, /Geen verbinding met de mailserver/);

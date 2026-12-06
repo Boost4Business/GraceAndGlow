@@ -85,7 +85,7 @@ function shell(cur, inner) {
     + `<a href="#" data-act="meer" class="${MEER.includes(cur) ? 'on' : ''}">Meer</a>`;
   root.innerHTML = `<div class="app"><nav class="rail" aria-label="Hoofdmenu">
     <div class="brand">${MERK.find((m) => m.logo) ? `<img class="logo" src="${MERK.find((m) => m.logo).logo}-wit.png" alt="">` : '<img src="icon.svg" width="30" height="30" alt="">'}<span>${merkNamen().map(esc).join('<br>')}</span></div>${nav}
-    <div class="foot"><a href="#" data-act="logout" style="padding:0;color:inherit">Uitloggen</a></div></nav>
+    <div class="foot">${META.gebruiker ? `<div class="wie">${esc(META.gebruiker)}</div>` : ''}<a href="#" data-act="logout" style="padding:0;color:inherit">Uitloggen</a></div></nav>
     <main id="main">${inner}</main></div><nav class="tabs" aria-label="Menu">${tabs}</nav>`;
 }
 function meer() {
@@ -113,7 +113,7 @@ const VIEWS = {
     behCache = recent;
     const t = d.totaal, mx = Math.max(1, ...d.maanden.map((m) => Math.max(m.omzet, m.kosten)));
     const uur = new Date().getHours(), groet = uur < 12 ? 'Goedemorgen' : uur < 18 ? 'Goedemiddag' : 'Goedenavond';
-    return `<div class="head"><div><h1>${groet}</h1><p>Zo staat ${d.jaar} ervoor.${d.nietGefactureerd ? ` ${d.nietGefactureerd} behandeling(en) nog niet gefactureerd.` : ''}</p></div>
+    return `<div class="head"><div><h1>${groet}${META.gebruiker ? ' ' + esc(META.gebruiker) : ''}</h1><p>Zo staat ${d.jaar} ervoor.${d.nietGefactureerd ? ` ${d.nietGefactureerd} behandeling(en) nog niet gefactureerd.` : ''}</p></div>
       <div class="row-actions nowrap"><select id="fJaar" aria-label="Jaar">${opts(d.jaren, d.jaar)}</select><button class="btn" data-act="newBeh">+ Nieuwe behandeling</button></div></div>
     <div class="kpis">
       <div class="kpi"><span>Omzet excl. btw</span><b>${eur0(t.omzet)}</b></div>
@@ -513,7 +513,7 @@ document.addEventListener('click', run(async (e) => {
     case 'saveInst': {
       const body = {};
       document.querySelectorAll('[data-inst]').forEach((el) => { body[el.dataset.inst] = el.value; });
-      await api('PUT', '/instellingen', body); return toast('Instellingen opgeslagen');
+      await api('PUT', '/instellingen', body); META = await api('GET', '/me'); MERK = (await api('GET', '/merk')).namen; toast('Instellingen opgeslagen'); return render();
     }
     case 'saveMail': return saveMail();
     case 'testMail': { t.disabled = true; try { const r = await api('POST', '/mail/test', {}); toast('Testmail verstuurd naar ' + r.aan); } finally { t.disabled = false; } return; }
