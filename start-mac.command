@@ -43,7 +43,15 @@ export APP_ADRESSEN="${ADRESSEN#,}"
 
 echo "Grace and Glow wordt gestart (de eerste keer duurt dit een paar minuten)..."
 docker compose up -d --build || { echo "Starten mislukt."; read -r -p "Druk op Enter"; exit 1; }
-sleep 3
+echo "Wachten tot de app klaar is..."
+for _ in $(seq 1 60); do
+  curl -fs "http://localhost:$PORT/api/health" >/dev/null 2>&1 && break
+  sleep 2
+done
+if ! curl -fs "http://localhost:$PORT/api/health" >/dev/null 2>&1; then
+  echo "De app reageert nog niet. Laatste meldingen:"; docker compose logs --tail 20 app
+  read -r -p "Druk op Enter om te sluiten"; exit 1
+fi
 open "http://localhost:$PORT"
 echo
 echo "Grace and Glow draait."

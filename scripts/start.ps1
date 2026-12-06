@@ -55,7 +55,12 @@ Write-Host 'Grace and Glow wordt gestart (de eerste keer duurt dit een paar minu
 docker compose up -d --build
 if ($LASTEXITCODE -ne 0) { Write-Host 'Starten mislukt. Kijk in Docker Desktop bij Containers voor de foutmelding.' -ForegroundColor Red; exit 1 }
 
-Start-Sleep 3
+Write-Host 'Wachten tot de app klaar is...'
+$klaar = $false
+for ($i = 0; $i -lt 60; $i++) {
+  try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 "http://localhost:$port/api/health" | Out-Null; $klaar = $true; break } catch { Start-Sleep 2 }
+}
+if (-not $klaar) { Write-Host 'De app reageert nog niet. Laatste meldingen:' -ForegroundColor Red; docker compose logs --tail 20 app; exit 1 }
 Start-Process "http://localhost:$port"
 Write-Host ''
 Write-Host 'Grace and Glow draait.' -ForegroundColor Green
