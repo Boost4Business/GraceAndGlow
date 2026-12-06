@@ -509,7 +509,8 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, env = pro
   }));
 
   // ---------- Frontend ----------
-  app.use(express.static(PUBLIC, { index: 'index.html', maxAge: '1h' }));
+  // Altijd bij de server controleren of er een nieuwere versie is (ETag), zodat updates meteen zichtbaar zijn.
+  app.use(express.static(PUBLIC, { index: 'index.html', maxAge: 0, setHeaders: (res) => res.setHeader('Cache-Control', 'no-cache') }));
 
   app.use('/api', (_req, res) => res.status(404).json({ fout: 'Niet gevonden' }));
   // eslint-disable-next-line no-unused-vars
