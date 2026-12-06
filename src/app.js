@@ -77,6 +77,24 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, env = pro
     res.json({ ok: true });
   });
   app.get('/api/health', (_req, res) => res.json({ ok: true }));
+  // Handelsnamen voor inlogscherm, titel en app-icoon (openbaar: dit zijn de namen op de gevel)
+  const merk = () => {
+    const i = leesInstellingen(db);
+    const namen = [];
+    for (const o of ONDERDELEN) {
+      const naam = (i[`naam_${o.toLowerCase()}`] || '').trim();
+      if (naam && !namen.some((n) => n.naam === naam)) namen.push({ naam, ondertitel: (i[`ondertitel_${o.toLowerCase()}`] || '').trim() });
+    }
+    return namen.length ? namen : [{ naam: 'Administratie', ondertitel: '' }];
+  };
+  app.get('/api/merk', (_req, res) => res.json({ namen: merk() }));
+  app.get('/manifest.webmanifest', (_req, res) => {
+    const n = merk().map((x) => x.naam);
+    res.type('application/manifest+json').send(JSON.stringify({
+      name: n.join(' · '), short_name: n[0].split(' ').slice(0, 2).join(' '), start_url: '/', display: 'standalone',
+      background_color: '#ffffff', theme_color: '#6e1540', icons: [{ src: 'icon.svg', sizes: 'any', type: 'image/svg+xml' }],
+    }));
+  });
   app.use('/api', (req, res, next) => {
     const t = leesCookie(req);
     const s = t && db.prepare('SELECT verloopt FROM sessies WHERE token = ?').get(t);
@@ -392,7 +410,7 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, env = pro
     const aan = tekst(req.body?.aan || cfg.from, 200);
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(aan)) fout(400, 'Geen geldig e-mailadres');
     try {
-      await verstuurMail({ ...cfg, bcc: false }, { aan, onderwerp: 'Testmail van Grace and Glow', tekst: 'Het versturen van e-mail vanuit Grace and Glow werkt.' });
+      await verstuurMail({ ...cfg, bcc: false }, { aan, onderwerp: `Testmail van ${merk().map((x) => x.naam).join(' / ')}`, tekst: 'Het versturen van facturen per e-mail werkt.' });
     } catch (e) { fout(502, mailFoutTekst(e)); }
     res.json({ ok: true, aan });
   }));

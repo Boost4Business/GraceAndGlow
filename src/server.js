@@ -8,7 +8,7 @@ const app = createApp({
 });
 if (process.env.TRUST_PROXY === 'true') app.set('trust proxy', 1);
 
-const server = app.listen(port, () => console.log(`Grace and Glow draait op http://localhost:${port}`));
+const server = app.listen(port, () => console.log(`App draait op http://localhost:${port}`));
 const stop = () => server.close(() => { app.locals.db.close(); process.exit(0); });
 process.on('SIGTERM', stop);
 process.on('SIGINT', stop);
