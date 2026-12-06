@@ -5,8 +5,8 @@ ENV NODE_ENV=production \
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
-COPY src ./src
-COPY public ./public
+COPY --chown=node:node src ./src
+COPY --chown=node:node public ./public
 RUN mkdir -p /data && chown node:node /data
 USER node
 VOLUME ["/data"]
