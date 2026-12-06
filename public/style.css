@@ -149,3 +149,7 @@ dialog::backdrop{background:#2a162088}
   .head .row-actions.nowrap select{width:auto}
   .dlg-f .btn{flex:1 1 auto}
 }
+.brand:has(.logo){flex-direction:column;align-items:flex-start;gap:8px}
+.brand .logo{width:84px;height:auto}
+.login .merk .logo{width:110px;height:auto;margin:0 auto 10px}
+.login .merk{text-align:center}

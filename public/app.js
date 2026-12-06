@@ -68,7 +68,7 @@ const perSel = () => `<select id="fPer" aria-label="Periode">${opts(['jaar', 'kw
 // ---------- login ----------
 function showLogin() {
   if (dlg.open) dlg.close();
-  root.innerHTML = `<div class="login"><form id="loginForm"><div class="merk">${MERK.map((m) => `<h1>${esc(m.naam)}</h1>${m.ondertitel ? `<p>${esc(m.ondertitel)}</p>` : ''}`).join('')}</div>
+  root.innerHTML = `<div class="login"><form id="loginForm"><div class="merk">${MERK.find((m) => m.logo) ? `<img class="logo" src="${MERK.find((m) => m.logo).logo}.png" alt="">` : ''}${MERK.map((m) => `<h1>${esc(m.naam)}</h1>${m.ondertitel ? `<p>${esc(m.ondertitel)}</p>` : ''}`).join('')}</div>
     <div><label for="pw">Wachtwoord</label><input id="pw" type="password" autocomplete="current-password" required autofocus></div>
     <button class="btn" type="submit">Inloggen</button><div class="err" id="loginErr"></div></form></div>`;
   $('#loginForm').onsubmit = async (e) => {
@@ -84,7 +84,7 @@ function shell(cur, inner) {
   const tabs = TABS.map(([h, t]) => `<a href="#${h}" class="${h === cur ? 'on' : ''}">${t}</a>`).join('')
     + `<a href="#" data-act="meer" class="${MEER.includes(cur) ? 'on' : ''}">Meer</a>`;
   root.innerHTML = `<div class="app"><nav class="rail" aria-label="Hoofdmenu">
-    <div class="brand"><img src="icon.svg" width="30" height="30" alt=""><span>${merkNamen().map(esc).join('<br>')}</span></div>${nav}
+    <div class="brand">${MERK.find((m) => m.logo) ? `<img class="logo" src="${MERK.find((m) => m.logo).logo}-wit.png" alt="">` : '<img src="icon.svg" width="30" height="30" alt="">'}<span>${merkNamen().map(esc).join('<br>')}</span></div>${nav}
     <div class="foot"><a href="#" data-act="logout" style="padding:0;color:inherit">Uitloggen</a></div></nav>
     <main id="main">${inner}</main></div><nav class="tabs" aria-label="Menu">${tabs}</nav>`;
 }

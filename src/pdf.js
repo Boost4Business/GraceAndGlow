@@ -1,4 +1,11 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import PDFDocument from 'pdfkit';
+
+const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
+/** Logo van een onderdeel (public/logo-<onderdeel>.png), of null als er geen is. */
+const logoVan = (key) => { const f = path.join(PUBLIC, `logo-${key}.png`); return fs.existsSync(f) ? f : null; };
 
 const eur = (n) => '€ ' + Number(n).toLocaleString('nl-NL', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const dnl = (s) => {
@@ -23,7 +30,9 @@ export function factuurPdf(f, inst) {
     const ondertitel = inst[`ondertitel_${key}`] || '';
     const L = 50, W = 495;
 
-    doc.fillColor(BERRY).font('Helvetica-Bold').fontSize(22).text(handelsnaam, L, 50);
+    const logo = logoVan(key);
+    if (logo) doc.image(logo, L + W - 90, 36, { fit: [90, 90] });
+    doc.fillColor(BERRY).font('Helvetica-Bold').fontSize(22).text(handelsnaam, L, 50, { width: logo ? W - 110 : W });
     if (ondertitel) doc.fillColor(MUTE).font('Helvetica').fontSize(10).text(ondertitel);
     doc.fillColor('#2a1620').font('Helvetica-Bold').fontSize(16).text('FACTUUR', L, 120);
 

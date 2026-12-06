@@ -83,7 +83,10 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, env = pro
     const namen = [];
     for (const o of ONDERDELEN) {
       const naam = (i[`naam_${o.toLowerCase()}`] || '').trim();
-      if (naam && !namen.some((n) => n.naam === naam)) namen.push({ naam, ondertitel: (i[`ondertitel_${o.toLowerCase()}`] || '').trim() });
+      if (naam && !namen.some((n) => n.naam === naam)) {
+        const logo = fs.existsSync(path.join(PUBLIC, `logo-${o.toLowerCase()}.png`)) ? `logo-${o.toLowerCase()}` : null;
+        namen.push({ naam, ondertitel: (i[`ondertitel_${o.toLowerCase()}`] || '').trim(), logo });
+      }
     }
     return namen.length ? namen : [{ naam: 'Administratie', ondertitel: '' }];
   };
