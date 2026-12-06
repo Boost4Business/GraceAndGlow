@@ -33,6 +33,18 @@ if (-not (Test-Path '.env')) {
 $port = 3000
 $m = Select-String -Path '.env' -Pattern '^PORT=(\d+)' | Select-Object -First 1
 if ($m) { $port = $m.Matches[0].Groups[1].Value }
+# Is de poort bezet door een ander programma? Kies dan automatisch een vrije poort.
+$draait = docker ps -q --filter "name=^grace-and-glow$"
+if (-not $draait -and (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)) {
+  $oud = $port
+  foreach ($p in 3080, 3081, 3082, 3090, 8080, 8081, 8888) {
+    if (-not (Get-NetTCPConnection -LocalPort $p -State Listen -ErrorAction SilentlyContinue)) { $port = $p; break }
+  }
+  $regels = Get-Content '.env' | Where-Object { $_ -notlike 'PORT=*' }
+  $regels += "PORT=$port"
+  [IO.File]::WriteAllLines((Join-Path (Get-Location) '.env'), [string[]]$regels)
+  Write-Host "Poort $oud is al in gebruik door een ander programma; de app gebruikt nu poort $port." -ForegroundColor Yellow
+}
 $ips = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
   Where-Object { $_.IPAddress -notmatch '^(127\.|169\.254\.)' -and $_.PrefixOrigin -ne 'WellKnown' } |
   Select-Object -ExpandProperty IPAddress

@@ -27,6 +27,15 @@ if [ ! -f .env ]; then
 fi
 
 PORT=$(grep -E '^PORT=[0-9]+' .env | head -1 | cut -d= -f2); PORT=${PORT:-3000}
+# Is de poort bezet door een ander programma? Kies dan automatisch een vrije poort.
+if [ -z "$(docker ps -q --filter name=^grace-and-glow$)" ] && lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then
+  OUD=$PORT
+  for P in 3080 3081 3082 3090 8080 8081 8888; do
+    if ! lsof -nP -iTCP:"$P" -sTCP:LISTEN >/dev/null 2>&1; then PORT=$P; break; fi
+  done
+  if grep -qE '^PORT=' .env; then sed -i '' "s/^PORT=.*/PORT=$PORT/" .env; else echo "PORT=$PORT" >> .env; fi
+  echo "Poort $OUD is al in gebruik door een ander programma; de app gebruikt nu poort $PORT."
+fi
 ADRESSEN=""
 for IF in en0 en1 en2; do IP=$(ipconfig getifaddr "$IF" 2>/dev/null) && [ -n "$IP" ] && ADRESSEN="$ADRESSEN,http://$IP:$PORT"; done
 NAAM=$(scutil --get LocalHostName 2>/dev/null) && ADRESSEN="$ADRESSEN,http://$NAAM.local:$PORT"
