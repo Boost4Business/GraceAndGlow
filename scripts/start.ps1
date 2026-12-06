@@ -40,7 +40,7 @@ if (-not $draait -and (Get-NetTCPConnection -LocalPort $port -State Listen -Erro
   foreach ($p in 3080, 3081, 3082, 3090, 8080, 8081, 8888) {
     if (-not (Get-NetTCPConnection -LocalPort $p -State Listen -ErrorAction SilentlyContinue)) { $port = $p; break }
   }
-  $regels = Get-Content '.env' | Where-Object { $_ -notlike 'PORT=*' }
+  $regels = @(Get-Content '.env' | Where-Object { $_ -notlike 'PORT=*' })
   $regels += "PORT=$port"
   [IO.File]::WriteAllLines((Join-Path (Get-Location) '.env'), [string[]]$regels)
   Write-Host "Poort $oud is al in gebruik door een ander programma; de app gebruikt nu poort $port." -ForegroundColor Yellow
