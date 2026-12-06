@@ -1,0 +1,19 @@
+{
+  "name": "grace-and-glow",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Administratie-app voor Grace and Glow: klanten, behandelingen, facturen, uitgaven en dashboard.",
+  "type": "module",
+  "main": "src/server.js",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning src/server.js",
+    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.js"
+  },
+  "dependencies": {
+    "express": "4.21.2",
+    "multer": "2.0.2",
+    "nodemailer": "7.0.9",
+    "pdfkit": "0.17.2"
+  }
+}

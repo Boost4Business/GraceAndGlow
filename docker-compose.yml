@@ -1,0 +1,17 @@
+services:
+  app:
+    build: .
+    image: grace-and-glow:latest
+    container_name: grace-and-glow
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      PORT: "3000"
+      DATA_DIR: /data
+    ports:
+      - "${PORT:-3000}:3000"
+    volumes:
+      - gg-data:/data
+
+volumes:
+  gg-data:

@@ -1,0 +1,485 @@
+import express from 'express';
+import multer from 'multer';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { openDatabase, leesInstellingen, transactie, STANDAARD_INSTELLINGEN } from './db.js';
+import {
+  ONDERDELEN, UITGAVE_ONDERDELEN, CATEGORIEEN, BETAALWIJZEN, actiefTarief, btwUitInclusief, isGeldigeDatum,
+  prijsOp, metEinddata, volgendFactuurnummer, dashboard, vandaag, round2,
+} from './rules.js';
+import { factuurPdf } from './pdf.js';
+import { mailIngesteld, verstuurFactuur } from './mail.js';
+
+const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
+
+class Fout extends Error {
+  constructor(status, bericht) { super(bericht); this.status = status; }
+}
+const fout = (status, bericht) => { throw new Fout(status, bericht); };
+
+const hash = (s) => crypto.createHash('sha256').update(String(s)).digest();
+
+export function createApp({ dataDir, wachtwoord, cookieSecure = false, env = process.env }) {
+  if (!wachtwoord) throw new Error('ADMIN_PASSWORD is verplicht');
+  const db = openDatabase(dataDir);
+  const bonDir = path.join(dataDir, 'bonnen');
+  fs.mkdirSync(bonDir, { recursive: true });
+  const upload = multer({
+    storage: multer.diskStorage({
+      destination: bonDir,
+      filename: (_req, file, cb) => cb(null, crypto.randomUUID() + path.extname(file.originalname).toLowerCase().replace(/[^.a-z0-9]/g, '')),
+    }),
+    limits: { fileSize: 10 * 1024 * 1024 },
+    fileFilter: (_req, file, cb) => cb(null, /^(image\/|application\/pdf)/.test(file.mimetype)),
+  });
+
+  const app = express();
+  app.disable('x-powered-by');
+  app.use(express.json({ limit: '1mb' }));
+  app.use((_req, res, next) => {
+    res.set('X-Content-Type-Options', 'nosniff');
+    res.set('X-Frame-Options', 'SAMEORIGIN');
+    res.set('Referrer-Policy', 'same-origin');
+    next();
+  });
+
+  // ---------- Inloggen ----------
+  const COOKIE = 'gg_sessie';
+  const leesCookie = (req) => {
+    const c = req.headers.cookie || '';
+    const m = c.split(/;\s*/).find((x) => x.startsWith(COOKIE + '='));
+    return m ? decodeURIComponent(m.slice(COOKIE.length + 1)) : null;
+  };
+  const pogingen = new Map();
+  app.post('/api/login', (req, res) => {
+    const ip = req.ip;
+    const p = pogingen.get(ip) || { n: 0, t: Date.now() };
+    if (Date.now() - p.t > 15 * 60 * 1000) { p.n = 0; p.t = Date.now(); }
+    if (p.n >= 10) return res.status(429).json({ fout: 'Te veel pogingen. Probeer het over een kwartier opnieuw.' });
+    if (!crypto.timingSafeEqual(hash(req.body?.wachtwoord ?? ''), hash(wachtwoord))) {
+      p.n++; pogingen.set(ip, p);
+      return res.status(401).json({ fout: 'Onjuist wachtwoord' });
+    }
+    pogingen.delete(ip);
+    const token = crypto.randomBytes(32).toString('hex');
+    const verloopt = new Date(Date.now() + 30 * 864e5).toISOString();
+    db.prepare('DELETE FROM sessies WHERE verloopt < ?').run(new Date().toISOString());
+    db.prepare('INSERT INTO sessies (token, verloopt) VALUES (?, ?)').run(token, verloopt);
+    res.set('Set-Cookie', `${COOKIE}=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${30 * 86400}${cookieSecure ? '; Secure' : ''}`);
+    res.json({ ok: true });
+  });
+  app.post('/api/logout', (req, res) => {
+    const t = leesCookie(req);
+    if (t) db.prepare('DELETE FROM sessies WHERE token = ?').run(t);
+    res.set('Set-Cookie', `${COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`);
+    res.json({ ok: true });
+  });
+  app.get('/api/health', (_req, res) => res.json({ ok: true }));
+  app.use('/api', (req, res, next) => {
+    const t = leesCookie(req);
+    const s = t && db.prepare('SELECT verloopt FROM sessies WHERE token = ?').get(t);
+    if (!s || s.verloopt < new Date().toISOString()) return res.status(401).json({ fout: 'Niet ingelogd' });
+    next();
+  });
+
+  const inst = () => leesInstellingen(db);
+  const h = (fn) => (req, res, next) => {
+    try {
+      const r = fn(req, res);
+      if (r instanceof Promise) r.catch(next);
+    } catch (e) { next(e); }
+  };
+  const tekst = (v, max = 500) => String(v ?? '').trim().slice(0, max);
+  const datumVeld = (v, naam) => (isGeldigeDatum(v) ? v : fout(400, `${naam} is geen geldige datum`));
+  const bedragVeld = (v, naam) => {
+    const n = typeof v === 'string' ? Number(v.replace(',', '.')) : Number(v);
+    return Number.isFinite(n) && n >= 0 ? round2(n) : fout(400, `${naam} is geen geldig bedrag`);
+  };
+
+  app.get('/api/me', h((_req, res) => res.json({
+    ok: true, mail: mailIngesteld(env), onderdelen: ONDERDELEN, uitgaveOnderdelen: UITGAVE_ONDERDELEN,
+    categorieen: CATEGORIEEN, betaalwijzen: BETAALWIJZEN, vandaag: vandaag(),
+  })));
+
+  // ---------- Instellingen ----------
+  app.get('/api/instellingen', h((_req, res) => res.json(inst())));
+  app.put('/api/instellingen', h((req, res) => {
+    const upd = db.prepare('UPDATE instellingen SET waarde = ? WHERE sleutel = ?');
+    for (const k of Object.keys(STANDAARD_INSTELLINGEN)) {
+      if (!(k in (req.body || {}))) continue;
+      let v = tekst(req.body[k]);
+      if (k === 'btw_regeling' && !['KOR', 'BTW-plichtig'].includes(v)) fout(400, 'Onbekende btw-regeling');
+      if (['btw_tarief', 'reserve_pct'].includes(k)) {
+        const n = Number(v.replace(',', '.'));
+        if (!(n >= 0 && n < 1)) fout(400, 'Percentage moet tussen 0 en 1 liggen');
+        v = String(n);
+      }
+      upd.run(v, k);
+    }
+    res.json(inst());
+  }));
+
+  // ---------- Klanten ----------
+  const KLANT_VELDEN = ['voornaam', 'achternaam', 'straat', 'huisnummer', 'postcode', 'plaats', 'email', 'telefoon', 'opmerking'];
+  const klantUit = (b) => {
+    const k = Object.fromEntries(KLANT_VELDEN.map((v) => [v, tekst(b[v], v === 'opmerking' ? 2000 : 200)]));
+    if (!k.voornaam) fout(400, 'Voornaam is verplicht');
+    k.geboortedatum = b.geboortedatum ? datumVeld(b.geboortedatum, 'Geboortedatum') : null;
+    k.toestemming = b.toestemming ? 1 : 0;
+    return k;
+  };
+  const klantSql = `SELECT k.*, printf('K%03d', k.id) AS nummer,
+      (SELECT COUNT(*) FROM behandelingen b WHERE b.klant_id = k.id) AS aantal,
+      (SELECT COALESCE(SUM(prijs),0) FROM behandelingen b WHERE b.klant_id = k.id) AS besteed,
+      (SELECT MAX(datum) FROM behandelingen b WHERE b.klant_id = k.id) AS laatste
+    FROM klanten k`;
+  app.get('/api/klanten', h((req, res) => {
+    const archief = req.query.archief === '1' ? 1 : 0;
+    res.json(db.prepare(`${klantSql} WHERE k.gearchiveerd = ? ORDER BY k.voornaam, k.achternaam`).all(archief));
+  }));
+  app.get('/api/klanten/:id', h((req, res) => {
+    const k = db.prepare(`${klantSql} WHERE k.id = ?`).get(req.params.id) || fout(404, 'Klant niet gevonden');
+    res.json(k);
+  }));
+  app.post('/api/klanten', h((req, res) => {
+    const k = klantUit(req.body || {});
+    const r = db.prepare(`INSERT INTO klanten (${Object.keys(k).join(',')}) VALUES (${Object.keys(k).map(() => '?').join(',')})`).run(...Object.values(k));
+    res.status(201).json(db.prepare(`${klantSql} WHERE k.id = ?`).get(r.lastInsertRowid));
+  }));
+  app.put('/api/klanten/:id', h((req, res) => {
+    const k = klantUit(req.body || {});
+    const r = db.prepare(`UPDATE klanten SET ${Object.keys(k).map((c) => c + ' = ?').join(',')} WHERE id = ?`).run(...Object.values(k), req.params.id);
+    if (!r.changes) fout(404, 'Klant niet gevonden');
+    res.json(db.prepare(`${klantSql} WHERE k.id = ?`).get(req.params.id));
+  }));
+  // Verwijderen: zonder historie echt weg, met historie geanonimiseerd (facturen moeten 7 jaar bewaard blijven)
+  app.delete('/api/klanten/:id', h((req, res) => {
+    const k = db.prepare('SELECT id FROM klanten WHERE id = ?').get(req.params.id) || fout(404, 'Klant niet gevonden');
+    const heeft = db.prepare('SELECT COUNT(*) AS n FROM behandelingen WHERE klant_id = ?').get(k.id).n;
+    if (heeft) {
+      db.prepare(`UPDATE klanten SET voornaam = 'Verwijderde', achternaam = 'klant', straat = '', huisnummer = '', postcode = '',
+        plaats = '', email = '', telefoon = '', geboortedatum = NULL, opmerking = '', gearchiveerd = 1 WHERE id = ?`).run(k.id);
+      return res.json({ geanonimiseerd: true });
+    }
+    db.prepare('DELETE FROM klanten WHERE id = ?').run(k.id);
+    res.json({ verwijderd: true });
+  }));
+
+  // ---------- Diensten en prijzen ----------
+  const dienstMetPrijzen = (d, peil = vandaag()) => {
+    const prijzen = db.prepare('SELECT van, prijs FROM prijzen WHERE dienst_id = ? ORDER BY van').all(d.id);
+    const hist = metEinddata(prijzen, peil);
+    return { ...d, actief: !!d.actief, prijzen: hist, huidige_prijs: prijsOp(prijzen, peil), gepland: hist.find((p) => p.status === 'gepland') || null };
+  };
+  app.get('/api/diensten', h((req, res) => {
+    const rows = db.prepare('SELECT * FROM diensten ORDER BY onderdeel, naam').all();
+    res.json(rows.map((d) => dienstMetPrijzen(d)));
+  }));
+  // Prijs van alle diensten op een bepaalde datum (voor een nieuwe behandeling)
+  app.get('/api/diensten/prijzen-op/:datum', h((req, res) => {
+    const datum = datumVeld(req.params.datum, 'Datum');
+    const rows = db.prepare('SELECT * FROM diensten').all();
+    res.json(Object.fromEntries(rows.map((d) => [d.id, prijsOp(db.prepare('SELECT van, prijs FROM prijzen WHERE dienst_id = ?').all(d.id), datum)])));
+  }));
+  app.post('/api/diensten', h((req, res) => {
+    const b = req.body || {};
+    const naam = tekst(b.naam, 200) || fout(400, 'Naam is verplicht');
+    const ond = ONDERDELEN.includes(b.onderdeel) ? b.onderdeel : fout(400, 'Onbekend onderdeel');
+    const duur = bedragVeld(b.duur ?? 0, 'Duur');
+    const prijs = bedragVeld(b.prijs, 'Prijs');
+    const van = b.van ? datumVeld(b.van, 'Ingangsdatum') : vandaag();
+    const id = transactie(db, () => {
+      const r = db.prepare('INSERT INTO diensten (naam, onderdeel, duur) VALUES (?, ?, ?)').run(naam, ond, duur);
+      db.prepare('INSERT INTO prijzen (dienst_id, van, prijs) VALUES (?, ?, ?)').run(r.lastInsertRowid, van, prijs);
+      return r.lastInsertRowid;
+    });
+    res.status(201).json(dienstMetPrijzen(db.prepare('SELECT * FROM diensten WHERE id = ?').get(id)));
+  }));
+  app.put('/api/diensten/:id', h((req, res) => {
+    const d = db.prepare('SELECT * FROM diensten WHERE id = ?').get(req.params.id) || fout(404, 'Dienst niet gevonden');
+    const b = req.body || {};
+    const naam = b.naam !== undefined ? tekst(b.naam, 200) || fout(400, 'Naam is verplicht') : d.naam;
+    const ond = b.onderdeel !== undefined ? (ONDERDELEN.includes(b.onderdeel) ? b.onderdeel : fout(400, 'Onbekend onderdeel')) : d.onderdeel;
+    const duur = b.duur !== undefined ? bedragVeld(b.duur, 'Duur') : d.duur;
+    const actief = b.actief !== undefined ? (b.actief ? 1 : 0) : d.actief;
+    db.prepare('UPDATE diensten SET naam = ?, onderdeel = ?, duur = ?, actief = ? WHERE id = ?').run(naam, ond, duur, actief, d.id);
+    res.json(dienstMetPrijzen(db.prepare('SELECT * FROM diensten WHERE id = ?').get(d.id)));
+  }));
+  // Nieuwe prijs met ingangsdatum. Dezelfde ingangsdatum vervangt de bestaande prijs.
+  app.post('/api/diensten/:id/prijzen', h((req, res) => {
+    const d = db.prepare('SELECT * FROM diensten WHERE id = ?').get(req.params.id) || fout(404, 'Dienst niet gevonden');
+    const van = datumVeld(req.body?.van, 'Ingangsdatum');
+    const prijs = bedragVeld(req.body?.prijs, 'Prijs');
+    db.prepare('INSERT INTO prijzen (dienst_id, van, prijs) VALUES (?, ?, ?) ON CONFLICT(dienst_id, van) DO UPDATE SET prijs = excluded.prijs').run(d.id, van, prijs);
+    res.json(dienstMetPrijzen(d));
+  }));
+  // Alleen geplande (toekomstige) prijzen kunnen worden verwijderd.
+  app.delete('/api/diensten/:id/prijzen/:van', h((req, res) => {
+    const d = db.prepare('SELECT * FROM diensten WHERE id = ?').get(req.params.id) || fout(404, 'Dienst niet gevonden');
+    const van = datumVeld(req.params.van, 'Ingangsdatum');
+    if (van <= vandaag()) fout(400, 'Alleen geplande prijzen kunnen worden verwijderd');
+    db.prepare('DELETE FROM prijzen WHERE dienst_id = ? AND van = ?').run(d.id, van);
+    res.json(dienstMetPrijzen(d));
+  }));
+
+  // ---------- Behandelingen ----------
+  const behSql = `SELECT b.*, printf('B%04d', b.id) AS nummer, k.voornaam || ' ' || k.achternaam AS klant_naam, f.nummer AS factuur_nummer, f.status AS factuur_status
+    FROM behandelingen b JOIN klanten k ON k.id = b.klant_id LEFT JOIN facturen f ON f.id = b.factuur_id`;
+  app.get('/api/behandelingen', h((req, res) => {
+    const w = [], p = [];
+    if (req.query.van) { w.push('b.datum >= ?'); p.push(datumVeld(req.query.van, 'Van')); }
+    if (req.query.tot) { w.push('b.datum <= ?'); p.push(datumVeld(req.query.tot, 'Tot')); }
+    if (ONDERDELEN.includes(req.query.onderdeel)) { w.push('b.onderdeel = ?'); p.push(req.query.onderdeel); }
+    if (req.query.klant) { w.push('b.klant_id = ?'); p.push(Number(req.query.klant)); }
+    if (req.query.open === '1') w.push('b.factuur_id IS NULL');
+    if (req.query.q) { w.push("(k.voornaam || ' ' || k.achternaam LIKE ? OR b.omschrijving LIKE ?)"); p.push(`%${req.query.q}%`, `%${req.query.q}%`); }
+    const lim = Math.min(Number(req.query.limit) || 1000, 5000);
+    res.json(db.prepare(`${behSql} ${w.length ? 'WHERE ' + w.join(' AND ') : ''} ORDER BY b.datum DESC, b.id DESC LIMIT ${lim}`).all(...p));
+  }));
+  // Body: {datum, klant_id, regels: [{dienst_id, duur?, prijs?, omschrijving?}], factureren?: bool}
+  app.post('/api/behandelingen', h((req, res) => {
+    const b = req.body || {};
+    const datum = datumVeld(b.datum, 'Datum');
+    const klant = db.prepare('SELECT id FROM klanten WHERE id = ? AND gearchiveerd = 0').get(b.klant_id) || fout(400, 'Kies een klant');
+    if (!Array.isArray(b.regels) || !b.regels.length) fout(400, 'Voeg minstens één dienst toe');
+    const tarief = actiefTarief(inst());
+    const ids = transactie(db, () => b.regels.map((r) => {
+      const d = db.prepare('SELECT * FROM diensten WHERE id = ?').get(r.dienst_id) || fout(400, 'Onbekende dienst');
+      const standaard = prijsOp(db.prepare('SELECT van, prijs FROM prijzen WHERE dienst_id = ?').all(d.id), datum);
+      const prijs = r.prijs !== undefined && r.prijs !== null && r.prijs !== '' ? bedragVeld(r.prijs, 'Prijs')
+        : standaard ?? fout(400, `Geen prijs voor ${d.naam} op ${datum}`);
+      const duur = r.duur !== undefined && r.duur !== null && r.duur !== '' ? bedragVeld(r.duur, 'Duur') : d.duur;
+      const oms = tekst(r.omschrijving, 300) || d.naam;
+      return db.prepare(`INSERT INTO behandelingen (datum, klant_id, dienst_id, omschrijving, onderdeel, duur, prijs, btw_tarief, btw)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(datum, klant.id, d.id, oms, d.onderdeel, duur, prijs, tarief, btwUitInclusief(prijs, tarief)).lastInsertRowid;
+    }));
+    let facturen = [];
+    if (b.factureren) facturen = maakFacturenVoor(ids, datum);
+    res.status(201).json({ behandelingen: ids.map((id) => db.prepare(`${behSql} WHERE b.id = ?`).get(id)), facturen });
+  }));
+  const behBewerkbaar = (id) => {
+    const r = db.prepare('SELECT b.*, f.status AS fstatus FROM behandelingen b LEFT JOIN facturen f ON f.id = b.factuur_id WHERE b.id = ?').get(id)
+      || fout(404, 'Behandeling niet gevonden');
+    if (r.factuur_id && r.fstatus !== 'concept') fout(409, 'Deze behandeling staat op een verzonden of betaalde factuur en kan niet meer worden gewijzigd');
+    return r;
+  };
+  app.put('/api/behandelingen/:id', h((req, res) => {
+    const r = behBewerkbaar(req.params.id);
+    const b = req.body || {};
+    const datum = b.datum !== undefined ? datumVeld(b.datum, 'Datum') : r.datum;
+    const prijs = b.prijs !== undefined ? bedragVeld(b.prijs, 'Prijs') : r.prijs;
+    const duur = b.duur !== undefined ? bedragVeld(b.duur, 'Duur') : r.duur;
+    const oms = b.omschrijving !== undefined ? tekst(b.omschrijving, 300) || r.omschrijving : r.omschrijving;
+    db.prepare('UPDATE behandelingen SET datum = ?, prijs = ?, duur = ?, omschrijving = ?, btw = ? WHERE id = ?')
+      .run(datum, prijs, duur, oms, btwUitInclusief(prijs, r.btw_tarief), r.id);
+    res.json(db.prepare(`${behSql} WHERE b.id = ?`).get(r.id));
+  }));
+  app.delete('/api/behandelingen/:id', h((req, res) => {
+    const r = behBewerkbaar(req.params.id);
+    db.prepare('DELETE FROM behandelingen WHERE id = ?').run(r.id);
+    res.json({ verwijderd: true });
+  }));
+
+  // ---------- Facturen ----------
+  function maakFacturenVoor(behIds, datum) {
+    return transactie(db, () => {
+      const rows = behIds.map((id) => db.prepare('SELECT * FROM behandelingen WHERE id = ?').get(id) || fout(400, 'Onbekende behandeling'));
+      if (rows.some((r) => r.factuur_id)) fout(409, 'Een of meer behandelingen zijn al gefactureerd');
+      if (new Set(rows.map((r) => r.klant_id)).size > 1) fout(400, 'Behandelingen moeten van dezelfde klant zijn');
+      // Eén factuur per onderdeel (handelsnaam)
+      const perOnd = {};
+      rows.forEach((r) => (perOnd[r.onderdeel] = perOnd[r.onderdeel] || []).push(r));
+      return Object.entries(perOnd).map(([ond, lijst]) => {
+        const fd = datum || vandaag();
+        const nummers = db.prepare('SELECT nummer FROM facturen WHERE nummer IS NOT NULL').all().map((x) => x.nummer);
+        const nummer = volgendFactuurnummer(nummers, fd.slice(0, 4));
+        const f = db.prepare('INSERT INTO facturen (nummer, datum, klant_id, onderdeel) VALUES (?, ?, ?, ?)').run(nummer, fd, lijst[0].klant_id, ond);
+        const upd = db.prepare('UPDATE behandelingen SET factuur_id = ? WHERE id = ?');
+        lijst.forEach((r) => upd.run(f.lastInsertRowid, r.id));
+        return { id: Number(f.lastInsertRowid), nummer };
+      });
+    });
+  }
+  const factuurSql = `SELECT f.*, k.voornaam || ' ' || k.achternaam AS klant_naam, k.email AS klant_email,
+      (SELECT COALESCE(SUM(prijs),0) FROM behandelingen b WHERE b.factuur_id = f.id) AS totaal,
+      (SELECT COALESCE(SUM(btw),0) FROM behandelingen b WHERE b.factuur_id = f.id) AS btw,
+      (SELECT COUNT(*) FROM behandelingen b WHERE b.factuur_id = f.id) AS aantal
+    FROM facturen f JOIN klanten k ON k.id = f.klant_id`;
+  const factuurVolledig = (id) => {
+    const f = db.prepare(`${factuurSql} WHERE f.id = ?`).get(id) || fout(404, 'Factuur niet gevonden');
+    f.klant = db.prepare('SELECT * FROM klanten WHERE id = ?').get(f.klant_id);
+    f.regels = db.prepare(`${behSql} WHERE b.factuur_id = ? ORDER BY b.datum, b.id`).all(f.id);
+    return f;
+  };
+  app.get('/api/facturen', h((req, res) => {
+    const w = [], p = [];
+    if (['concept', 'verzonden', 'betaald'].includes(req.query.status)) { w.push('f.status = ?'); p.push(req.query.status); }
+    if (ONDERDELEN.includes(req.query.onderdeel)) { w.push('f.onderdeel = ?'); p.push(req.query.onderdeel); }
+    if (req.query.klant) { w.push('f.klant_id = ?'); p.push(Number(req.query.klant)); }
+    res.json(db.prepare(`${factuurSql} ${w.length ? 'WHERE ' + w.join(' AND ') : ''} ORDER BY f.datum DESC, f.id DESC`).all(...p));
+  }));
+  app.get('/api/facturen/:id', h((req, res) => res.json(factuurVolledig(req.params.id))));
+  app.post('/api/facturen', h((req, res) => {
+    const ids = req.body?.behandeling_ids;
+    if (!Array.isArray(ids) || !ids.length) fout(400, 'Kies minstens één behandeling');
+    const datum = req.body.datum ? datumVeld(req.body.datum, 'Factuurdatum') : vandaag();
+    res.status(201).json(maakFacturenVoor(ids, datum));
+  }));
+  app.post('/api/facturen/:id/status', h((req, res) => {
+    const f = db.prepare('SELECT * FROM facturen WHERE id = ?').get(req.params.id) || fout(404, 'Factuur niet gevonden');
+    const s = req.body?.status;
+    if (s === 'verzonden') db.prepare("UPDATE facturen SET status = 'verzonden', verzonden_op = COALESCE(verzonden_op, ?) WHERE id = ?").run(vandaag(), f.id);
+    else if (s === 'betaald') {
+      const wijze = BETAALWIJZEN.includes(req.body.betaalwijze) ? req.body.betaalwijze : 'Pin';
+      const op = req.body.betaald_op ? datumVeld(req.body.betaald_op, 'Betaaldatum') : vandaag();
+      db.prepare("UPDATE facturen SET status = 'betaald', betaald_op = ?, betaalwijze = ? WHERE id = ?").run(op, wijze, f.id);
+    } else if (s === 'openstaand' && f.status === 'betaald') {
+      db.prepare("UPDATE facturen SET status = 'verzonden', betaald_op = NULL, betaalwijze = NULL WHERE id = ?").run(f.id);
+    } else fout(400, 'Onbekende status');
+    res.json(factuurVolledig(f.id));
+  }));
+  app.delete('/api/facturen/:id', h((req, res) => {
+    const f = db.prepare('SELECT * FROM facturen WHERE id = ?').get(req.params.id) || fout(404, 'Factuur niet gevonden');
+    if (f.status !== 'concept') fout(409, 'Alleen een conceptfactuur kan worden verwijderd');
+    const laatste = db.prepare("SELECT MAX(nummer) AS n FROM facturen WHERE nummer LIKE ?").get(f.nummer.slice(0, 5) + '%').n;
+    transactie(db, () => {
+      db.prepare('UPDATE behandelingen SET factuur_id = NULL WHERE factuur_id = ?').run(f.id);
+      // Geen gat in de nummering: alleen het laatste nummer verdwijnt echt, anders blijft het nummer leeg gereserveerd.
+      if (f.nummer === laatste) db.prepare('DELETE FROM facturen WHERE id = ?').run(f.id);
+      else fout(409, 'Alleen de laatste conceptfactuur kan worden verwijderd (doorlopende nummering)');
+    });
+    res.json({ verwijderd: true });
+  }));
+  app.get('/api/facturen/:id/pdf', h(async (req, res) => {
+    const f = factuurVolledig(req.params.id);
+    const pdf = await factuurPdf(f, inst());
+    res.set('Content-Type', 'application/pdf');
+    res.set('Content-Disposition', `${req.query.download ? 'attachment' : 'inline'}; filename="Factuur-${f.nummer}.pdf"`);
+    res.send(pdf);
+  }));
+  app.post('/api/facturen/:id/mail', h(async (req, res) => {
+    if (!mailIngesteld(env)) fout(400, 'Mailen is nog niet ingesteld (SMTP-gegevens ontbreken)');
+    const f = factuurVolledig(req.params.id);
+    const aan = tekst(req.body?.aan || f.klant.email, 200);
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(aan)) fout(400, 'Geen geldig e-mailadres');
+    const i = inst();
+    const naam = i[`naam_${f.onderdeel.toLowerCase()}`] || f.onderdeel;
+    const pdf = await factuurPdf(f, i);
+    await verstuurFactuur({
+      aan, afzender: i.email, bestandsnaam: `Factuur-${f.nummer}.pdf`, pdf,
+      onderwerp: `Factuur ${f.nummer} van ${naam}`,
+      tekst: tekst(req.body?.tekst, 5000) || `Beste ${f.klant.voornaam},\n\nBijgaand de factuur ${f.nummer} voor je behandeling bij ${naam}.\n\nHartelijke groet,\n${i.eigenaar}`,
+    }, env);
+    if (f.status === 'concept') db.prepare("UPDATE facturen SET status = 'verzonden', verzonden_op = ? WHERE id = ?").run(vandaag(), f.id);
+    res.json(factuurVolledig(f.id));
+  }));
+
+  // ---------- Uitgaven ----------
+  const uitgaveUit = (b) => {
+    const bedrag = bedragVeld(b.bedrag, 'Bedrag');
+    const tarief = actiefTarief(inst());
+    return {
+      datum: datumVeld(b.datum, 'Datum'),
+      leverancier: tekst(b.leverancier, 200),
+      onderdeel: UITGAVE_ONDERDELEN.includes(b.onderdeel) ? b.onderdeel : fout(400, 'Onbekend onderdeel'),
+      categorie: CATEGORIEEN.includes(b.categorie) ? b.categorie : fout(400, 'Onbekende categorie'),
+      omschrijving: tekst(b.omschrijving, 500),
+      bedrag, btw_tarief: tarief, btw: btwUitInclusief(bedrag, tarief),
+      betaalwijze: BETAALWIJZEN.includes(b.betaalwijze) ? b.betaalwijze : null,
+    };
+  };
+  app.get('/api/uitgaven', h((req, res) => {
+    const w = [], p = [];
+    if (req.query.van) { w.push('datum >= ?'); p.push(datumVeld(req.query.van, 'Van')); }
+    if (req.query.tot) { w.push('datum <= ?'); p.push(datumVeld(req.query.tot, 'Tot')); }
+    if (UITGAVE_ONDERDELEN.includes(req.query.onderdeel)) { w.push('onderdeel = ?'); p.push(req.query.onderdeel); }
+    if (CATEGORIEEN.includes(req.query.categorie)) { w.push('categorie = ?'); p.push(req.query.categorie); }
+    res.json(db.prepare(`SELECT * FROM uitgaven ${w.length ? 'WHERE ' + w.join(' AND ') : ''} ORDER BY datum DESC, id DESC`).all(...p));
+  }));
+  app.post('/api/uitgaven', upload.single('bon'), h((req, res) => {
+    const u = uitgaveUit(req.body || {});
+    if (req.file) { u.bon_bestand = req.file.filename; u.bon_naam = tekst(req.file.originalname, 200); }
+    const r = db.prepare(`INSERT INTO uitgaven (${Object.keys(u).join(',')}) VALUES (${Object.keys(u).map(() => '?').join(',')})`).run(...Object.values(u));
+    res.status(201).json(db.prepare('SELECT * FROM uitgaven WHERE id = ?').get(r.lastInsertRowid));
+  }));
+  app.put('/api/uitgaven/:id', upload.single('bon'), h((req, res) => {
+    const oud = db.prepare('SELECT * FROM uitgaven WHERE id = ?').get(req.params.id) || fout(404, 'Uitgave niet gevonden');
+    const u = uitgaveUit(req.body || {});
+    // btw-tarief van het moment van vastleggen blijven gebruiken
+    u.btw_tarief = oud.btw_tarief; u.btw = btwUitInclusief(u.bedrag, oud.btw_tarief);
+    if (req.file) { u.bon_bestand = req.file.filename; u.bon_naam = tekst(req.file.originalname, 200); }
+    db.prepare(`UPDATE uitgaven SET ${Object.keys(u).map((c) => c + ' = ?').join(',')} WHERE id = ?`).run(...Object.values(u), oud.id);
+    res.json(db.prepare('SELECT * FROM uitgaven WHERE id = ?').get(oud.id));
+  }));
+  app.delete('/api/uitgaven/:id', h((req, res) => {
+    const u = db.prepare('SELECT * FROM uitgaven WHERE id = ?').get(req.params.id) || fout(404, 'Uitgave niet gevonden');
+    db.prepare('DELETE FROM uitgaven WHERE id = ?').run(u.id);
+    if (u.bon_bestand) fs.rm(path.join(bonDir, u.bon_bestand), { force: true }, () => {});
+    res.json({ verwijderd: true });
+  }));
+  app.get('/api/uitgaven/:id/bon', h((req, res) => {
+    const u = db.prepare('SELECT * FROM uitgaven WHERE id = ?').get(req.params.id);
+    if (!u?.bon_bestand) fout(404, 'Geen bon');
+    res.sendFile(path.join(bonDir, path.basename(u.bon_bestand)));
+  }));
+
+  // ---------- Dashboard ----------
+  app.get('/api/dashboard', h((req, res) => {
+    const jaar = /^\d{4}$/.test(req.query.jaar || '') ? req.query.jaar : vandaag().slice(0, 4);
+    const filter = ONDERDELEN.includes(req.query.onderdeel) ? req.query.onderdeel : 'Totaal';
+    const B = db.prepare("SELECT datum, onderdeel, duur, prijs - btw AS prijs_excl FROM behandelingen WHERE substr(datum,1,4) = ?").all(jaar);
+    const U = db.prepare("SELECT datum, onderdeel, bedrag - btw AS bedrag_excl FROM uitgaven WHERE substr(datum,1,4) = ?").all(jaar);
+    const i = inst();
+    const open = db.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM((SELECT SUM(prijs) FROM behandelingen b WHERE b.factuur_id = f.id)),0) AS bedrag
+      FROM facturen f WHERE status = 'verzonden'`).get();
+    const nietGefactureerd = db.prepare('SELECT COUNT(*) AS n FROM behandelingen WHERE factuur_id IS NULL').get().n;
+    const jaren = db.prepare("SELECT DISTINCT substr(datum,1,4) AS j FROM behandelingen UNION SELECT DISTINCT substr(datum,1,4) FROM uitgaven ORDER BY 1").all().map((r) => r.j);
+    if (!jaren.includes(jaar)) jaren.push(jaar);
+    res.json({ jaar, filter, jaren, reserve_pct: Number(i.reserve_pct), open, nietGefactureerd, ...dashboard(B, U, Number(i.reserve_pct), filter) });
+  }));
+
+  // ---------- Export (CSV, opent in Excel) ----------
+  const csv = (rows) => {
+    if (!rows.length) return '';
+    const kols = Object.keys(rows[0]);
+    const cel = (v) => {
+      if (v === null || v === undefined) return '';
+      if (typeof v === 'number') return String(v).replace('.', ',');
+      let s = String(v);
+      if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; // geen formules in Excel
+      return /[";\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    return '﻿' + [kols.join(';'), ...rows.map((r) => kols.map((k) => cel(r[k])).join(';'))].join('\r\n');
+  };
+  const EXPORTS = {
+    klanten: () => db.prepare("SELECT printf('K%03d', id) AS nummer, voornaam, achternaam, straat, huisnummer, postcode, plaats, email, telefoon, geboortedatum, opmerking FROM klanten WHERE gearchiveerd = 0").all(),
+    behandelingen: () => db.prepare(`SELECT printf('B%04d', b.id) AS nummer, b.datum, k.voornaam || ' ' || k.achternaam AS klant, b.onderdeel, b.omschrijving, b.duur AS uren,
+      b.prijs AS prijs_incl_btw, b.btw, round(b.prijs - b.btw, 2) AS omzet_excl_btw, f.nummer AS factuur FROM behandelingen b JOIN klanten k ON k.id = b.klant_id LEFT JOIN facturen f ON f.id = b.factuur_id ORDER BY b.datum`).all(),
+    facturen: () => db.prepare(`SELECT f.nummer, f.datum, k.voornaam || ' ' || k.achternaam AS klant, f.onderdeel, f.status, f.betaald_op, f.betaalwijze,
+      (SELECT SUM(prijs) FROM behandelingen b WHERE b.factuur_id = f.id) AS totaal_incl_btw, (SELECT SUM(btw) FROM behandelingen b WHERE b.factuur_id = f.id) AS btw
+      FROM facturen f JOIN klanten k ON k.id = f.klant_id ORDER BY f.nummer`).all(),
+    uitgaven: () => db.prepare('SELECT datum, leverancier, onderdeel, categorie, omschrijving, bedrag AS bedrag_incl_btw, btw, round(bedrag - btw, 2) AS bedrag_excl_btw, betaalwijze FROM uitgaven ORDER BY datum').all(),
+  };
+  app.get('/api/export/:soort.csv', h((req, res) => {
+    const f = EXPORTS[req.params.soort] || fout(404, 'Onbekende export');
+    res.set('Content-Type', 'text/csv; charset=utf-8');
+    res.set('Content-Disposition', `attachment; filename="${req.params.soort}-${vandaag()}.csv"`);
+    res.send(csv(f()));
+  }));
+
+  // ---------- Frontend ----------
+  app.use(express.static(PUBLIC, { index: 'index.html', maxAge: '1h' }));
+
+  app.use('/api', (_req, res) => res.status(404).json({ fout: 'Niet gevonden' }));
+  // eslint-disable-next-line no-unused-vars
+  app.use((err, _req, res, _next) => {
+    const status = err.status || (err.code === 'LIMIT_FILE_SIZE' ? 413 : 500);
+    if (status === 500) console.error(err);
+    res.status(status).json({ fout: status === 500 ? 'Er ging iets mis op de server' : err.message });
+  });
+
+  app.locals.db = db;
+  return app;
+}

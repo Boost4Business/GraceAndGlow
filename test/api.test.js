@@ -1,0 +1,105 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createApp } from '../src/app.js';
+
+let server, base, cookie = '', dir;
+const api = async (method, url, body) => {
+  const r = await fetch(base + url, { method, headers: { 'Content-Type': 'application/json', cookie }, body: body ? JSON.stringify(body) : undefined });
+  const ct = r.headers.get('content-type') || '';
+  return { status: r.status, body: ct.includes('json') ? await r.json() : await r.arrayBuffer(), headers: r.headers };
+};
+
+before(async () => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gg-'));
+  const app = createApp({ dataDir: dir, wachtwoord: 'geheim' });
+  server = app.listen(0);
+  await new Promise((r) => server.once('listening', r));
+  base = `http://127.0.0.1:${server.address().port}`;
+});
+after(() => { server.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+
+test('zonder login geen toegang, met fout wachtwoord ook niet', async () => {
+  assert.equal((await api('GET', '/api/klanten')).status, 401);
+  assert.equal((await api('POST', '/api/login', { wachtwoord: 'fout' })).status, 401);
+  const r = await api('POST', '/api/login', { wachtwoord: 'geheim' });
+  assert.equal(r.status, 200);
+  cookie = r.headers.get('set-cookie').split(';')[0];
+  assert.equal((await api('GET', '/api/klanten')).status, 200);
+});
+
+test('volledige flow: klant, prijswijziging, behandeling, factuur, betaling', async () => {
+  const k = (await api('POST', '/api/klanten', { voornaam: 'Donald', achternaam: 'Duck', email: 'klant@voorbeeld.nl' })).body;
+  assert.equal(k.nummer, 'K001');
+  const diensten = (await api('GET', '/api/diensten')).body;
+  assert.equal(diensten.length, 9);
+  const biab = diensten.find((d) => d.naam === 'BiaB Naturel');
+  // prijswijziging per 1 juli
+  const na = (await api('POST', `/api/diensten/${biab.id}/prijzen`, { van: '2026-07-01', prijs: 45 })).body;
+  assert.equal(na.prijzen[0].tot, '2026-06-30');
+  // behandeling in mei krijgt oude prijs, in augustus nieuwe
+  const mei = (await api('POST', '/api/behandelingen', { datum: '2026-05-10', klant_id: k.id, regels: [{ dienst_id: biab.id }] })).body;
+  assert.equal(mei.behandelingen[0].prijs, 42.5);
+  const nailart = diensten.find((d) => d.naam === 'Nailart 4 nagels');
+  const aug = (await api('POST', '/api/behandelingen', { datum: '2026-08-03', klant_id: k.id, factureren: true, regels: [{ dienst_id: biab.id }, { dienst_id: nailart.id }] })).body;
+  assert.equal(aug.behandelingen[0].prijs, 45);
+  assert.equal(aug.facturen.length, 1, 'twee behandelingen op één factuur');
+  const f = (await api('GET', `/api/facturen/${aug.facturen[0].id}`)).body;
+  assert.equal(f.nummer, '2026-0001');
+  assert.equal(f.totaal, 49);
+  assert.equal(f.regels.length, 2);
+  // prijswijziging met terugwerkende kracht verandert vastgelegde behandeling niet
+  await api('POST', `/api/diensten/${biab.id}/prijzen`, { van: '2026-08-01', prijs: 99 });
+  assert.equal((await api('GET', `/api/facturen/${f.id}`)).body.totaal, 49);
+  // pdf
+  const pdf = await api('GET', `/api/facturen/${f.id}/pdf`);
+  assert.equal(pdf.status, 200);
+  assert.equal(Buffer.from(pdf.body).subarray(0, 4).toString(), '%PDF');
+  // betalen, daarna niet meer wijzigbaar
+  await api('POST', `/api/facturen/${f.id}/status`, { status: 'betaald', betaalwijze: 'Pin' });
+  assert.equal((await api('PUT', `/api/behandelingen/${aug.behandelingen[0].id}`, { prijs: 1 })).status, 409);
+  assert.equal((await api('DELETE', `/api/facturen/${f.id}`)).status, 409);
+  // tweede factuur krijgt volgend nummer
+  const f2 = (await api('POST', '/api/facturen', { behandeling_ids: [mei.behandelingen[0].id], datum: '2026-05-10' })).body;
+  assert.equal(f2[0].nummer, '2026-0002');
+  // conceptfactuur verwijderen maakt behandeling weer vrij
+  assert.equal((await api('DELETE', `/api/facturen/${f2[0].id}`)).status, 200);
+  const open = (await api('GET', '/api/behandelingen?open=1')).body;
+  assert.equal(open.length, 1);
+});
+
+test('geplande prijs kan worden verwijderd, oude niet', async () => {
+  const d = (await api('GET', '/api/diensten')).body[0];
+  await api('POST', `/api/diensten/${d.id}/prijzen`, { van: '2099-01-01', prijs: 60 });
+  assert.equal((await api('DELETE', `/api/diensten/${d.id}/prijzen/2099-01-01`)).status, 200);
+  assert.equal((await api('DELETE', `/api/diensten/${d.id}/prijzen/2026-01-01`)).status, 400);
+});
+
+test('btw-plichtig: btw wordt vastgelegd en blijft bij wisselen naar KOR', async () => {
+  await api('PUT', '/api/instellingen', { btw_regeling: 'BTW-plichtig' });
+  const k = (await api('GET', '/api/klanten')).body[0];
+  const d = (await api('GET', '/api/diensten')).body.find((x) => x.naam === 'Verwijderen oud product');
+  const b = (await api('POST', '/api/behandelingen', { datum: '2026-09-01', klant_id: k.id, regels: [{ dienst_id: d.id, prijs: 121 }] })).body.behandelingen[0];
+  assert.equal(b.btw, 21);
+  await api('PUT', '/api/instellingen', { btw_regeling: 'KOR' });
+  const lijst = (await api('GET', '/api/behandelingen')).body;
+  assert.equal(lijst.find((x) => x.id === b.id).btw, 21);
+});
+
+test('dashboard en export', async () => {
+  const u = await api('POST', '/api/uitgaven', { datum: '2026-09-03', leverancier: 'MooieSpullen.nl', onderdeel: 'Nagelstyling', categorie: 'Producten', bedrag: '10', betaalwijze: 'Bank' });
+  assert.equal(u.status, 201);
+  const d = (await api('GET', '/api/dashboard?jaar=2026')).body;
+  assert.ok(d.totaal.omzet > 0);
+  assert.equal(d.maanden.length, 12);
+  const e = await api('GET', '/api/export/behandelingen.csv');
+  assert.equal(e.status, 200);
+  assert.match(Buffer.from(e.body).toString(), /nummer;datum;klant/);
+});
+
+test('validatie geeft nette fouten', async () => {
+  assert.equal((await api('POST', '/api/klanten', { achternaam: 'x' })).status, 400);
+  assert.equal((await api('POST', '/api/behandelingen', { datum: '2026-13-01', klant_id: 1, regels: [] })).status, 400);
+});

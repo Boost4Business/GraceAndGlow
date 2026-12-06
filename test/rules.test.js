@@ -1,0 +1,57 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { prijsOp, metEinddata, volgendFactuurnummer, btwUitInclusief, dashboard, dagErvoor, isGeldigeDatum } from '../src/rules.js';
+
+test('prijs op datum gebruikt laatste ingangsdatum <= datum', () => {
+  const p = [{ van: '2026-07-01', prijs: 42.5 }, { van: '2026-01-01', prijs: 40 }, { van: '2027-01-01', prijs: 45 }];
+  assert.equal(prijsOp(p, '2025-12-31'), null);
+  assert.equal(prijsOp(p, '2026-01-01'), 40);
+  assert.equal(prijsOp(p, '2026-06-30'), 40);
+  assert.equal(prijsOp(p, '2026-07-01'), 42.5);
+  assert.equal(prijsOp(p, '2027-03-01'), 45);
+});
+
+test('einddatum vorige prijs is dag voor nieuwe ingangsdatum', () => {
+  const r = metEinddata([{ van: '2026-01-01', prijs: 40 }, { van: '2026-07-01', prijs: 42.5 }, { van: '2027-01-01', prijs: 45 }], '2026-12-06');
+  assert.deepEqual(r.map((x) => [x.tot, x.status]), [['2026-06-30', 'verlopen'], ['2026-12-31', 'huidig'], [null, 'gepland']]);
+  assert.equal(dagErvoor('2024-03-01'), '2024-02-29');
+});
+
+test('factuurnummers lopen door per jaar', () => {
+  assert.equal(volgendFactuurnummer([], '2026'), '2026-0001');
+  assert.equal(volgendFactuurnummer(['2026-0001', '2026-0009', '2025-0040'], '2026'), '2026-0010');
+  assert.equal(volgendFactuurnummer(['2026-0010'], '2027'), '2027-0001');
+});
+
+test('btw uit bedrag incl. btw, 0 bij KOR', () => {
+  assert.equal(btwUitInclusief(121, 0.21), 21);
+  assert.equal(btwUitInclusief(42.5, 0), 0);
+});
+
+test('datumcontrole', () => {
+  assert.ok(isGeldigeDatum('2026-02-28'));
+  assert.ok(!isGeldigeDatum('2026-02-30'));
+  assert.ok(!isGeldigeDatum('30-01-2026'));
+});
+
+test('dashboard: algemene kosten naar rato, netto per uur gewogen', () => {
+  const B = [
+    { datum: '2026-01-10', onderdeel: 'Nagelstyling', duur: 10, prijs_excl: 300 },
+    { datum: '2026-02-10', onderdeel: 'Coaching', duur: 5, prijs_excl: 100 },
+  ];
+  const U = [{ datum: '2026-01-05', onderdeel: 'Algemeen', bedrag_excl: 40 }, { datum: '2026-01-05', onderdeel: 'Nagelstyling', bedrag_excl: 60 }];
+  const d = dashboard(B, U, 0.3);
+  assert.equal(d.totaal.omzet, 400);
+  assert.equal(d.totaal.kosten, 100);
+  assert.equal(d.totaal.winst, 300);
+  assert.equal(d.totaal.reserve, 90);
+  assert.equal(d.totaal.netto_per_uur, 14); // 210 / 15
+  const nagel = d.perOnderdeel.find((x) => x.onderdeel === 'Nagelstyling');
+  assert.equal(nagel.kosten, 90); // 60 + 40 * 0.75
+  const coach = d.perOnderdeel.find((x) => x.onderdeel === 'Coaching');
+  assert.equal(coach.kosten, 10);
+  assert.equal(d.perOnderdeel.reduce((s, x) => s + x.kosten, 0), 100);
+  assert.equal(d.maanden[0].omzet, 300);
+  const gefilterd = dashboard(B, U, 0.3, 'Coaching');
+  assert.equal(gefilterd.maanden[0].kosten, 0); // geen coaching-omzet in januari, dus geen algemene kosten
+});
