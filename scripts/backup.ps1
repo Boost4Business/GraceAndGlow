@@ -1,5 +1,5 @@
 # Maakt een back-up van database en bonnen in de map backups.
-$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Continue'
 Set-Location (Join-Path $PSScriptRoot '..')
 New-Item -ItemType Directory -Force -Path 'backups' | Out-Null
 $bestand = "backups\grace-and-glow-$(Get-Date -Format 'yyyy-MM-dd-HHmm').tgz"

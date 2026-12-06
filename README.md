@@ -4,39 +4,53 @@ Administratie-app voor Almiralda Bijker (Mooi Gedaan Nagelstyling en de kleurenc
 
 De app vervangt het spreadsheet *Grace and Glow 2026 v4*. Alle functionaliteit staat beschreven in de [functionele omschrijving](https://claude.ai/artifact/23CeRnojb4J2sxTxrZzWr7). Werkwijze: bij elke wijziging eerst de functionele omschrijving bijwerken, daarna de app.
 
-## Starten met Docker
+## Installeren op je eigen computer
 
-```bash
-cp .env.example .env        # vul minimaal ADMIN_PASSWORD in
-docker compose up -d --build
-```
+De app draait gratis op je eigen Windows-pc of Mac. Je gebruikt hem daarna in de browser, op die computer en op je telefoon of tablet.
 
-De app draait dan op http://localhost:3000. Log in met het wachtwoord uit `.env`.
+1. **Installeer Docker Desktop** via https://www.docker.com/products/docker-desktop/ (gratis voor kleine bedrijven) en start het één keer. Zet in Docker Desktop bij *Settings → General* de optie **Start Docker Desktop when you sign in** aan, dan start de app vanzelf mee met de computer.
+2. **Download de app**: op GitHub *Code → Download ZIP*, en pak de map uit, bijvoorbeeld in *Documenten*.
+3. **Start de app** met een dubbelklik op
+   - Windows: `start-windows.bat`
+   - Mac: `start-mac.command` (de eerste keer: rechtermuisknop → *Open*)
 
-Database (SQLite) en bonnen staan in het Docker-volume `gg-data`, zodat een update geen gegevens wist:
+   Windows toont misschien *Windows heeft uw pc beschermd*: kies *Meer info → Toch uitvoeren*. Start het script op de Mac niet? Open dan Terminal, typ `chmod +x ` en sleep het bestand erin, druk op Enter en probeer opnieuw.
 
-```bash
-git pull && docker compose up -d --build
-```
+   De eerste keer kies je een wachtwoord en duurt het opstarten een paar minuten. Daarna gaat de browser open en log je in.
+4. Ga in de app naar **Instellingen** en vul je bedrijfsgegevens in, en bij **E-mail versturen** de gegevens van je eigen mailprovider. Stuur jezelf een testmail.
+
+De computer moet aan staan om de app te gebruiken. Je gegevens staan in Docker op deze computer en verdwijnen niet bij een update of herstart.
+
+### Op je telefoon of tablet
+
+- **Thuis (zelfde wifi):** open het adres dat het startscript toont, bijvoorbeeld `http://192.168.1.20:3000`. Je vindt het ook in de app onder *Instellingen → Op andere apparaten gebruiken*. Windows vraagt de eerste keer of Docker het netwerk mag gebruiken: kies *Toestaan* voor privénetwerken.
+- **Onderweg:** installeer de gratis app [Tailscale](https://tailscale.com/download) op deze computer én op je telefoon, en log op beide in met hetzelfde account. Open dan `http://<naam-van-de-computer>:3000` (de naam zie je in de Tailscale-app). Alleen jouw eigen apparaten kunnen erbij; de app is niet zichtbaar op het open internet.
+- **Als app-icoon:** iPhone: Safari → deelknop → *Zet op beginscherm*. Android: Chrome → menu → *Toevoegen aan startscherm*.
 
 ### Back-up
 
+Dubbelklik op `backup-windows.bat` of `backup-mac.command`. Er komt een bestand in de map `backups`. Kopieer die map regelmatig naar een USB-stick of een cloudmap (OneDrive, iCloud, Google Drive). Facturen moet je 7 jaar bewaren.
+
+Terugzetten van een back-up:
+
 ```bash
-docker compose exec app sh -c 'cd /data && tar czf - .' > backup-$(date +%F).tgz
+docker compose exec -T app sh -c 'rm -rf /data/* && tar xzf - -C /data' < backups/BESTANDSNAAM.tgz
+docker compose restart
 ```
 
-### Draaien op internet
+### Bijwerken naar een nieuwe versie
 
-Zet een reverse proxy met https voor de app (bijv. Caddy, Traefik of Nginx) en zet in `.env`:
+Download de nieuwe versie (ZIP), pak uit over de bestaande map (je `.env` blijft staan) en dubbelklik weer op het startscript.
 
-```
-COOKIE_SECURE=true
-TRUST_PROXY=true
+### Stoppen
+
+```bash
+docker compose down
 ```
 
 ### Facturen mailen
 
-Vul de `SMTP_*`-variabelen in `.env` in (gegevens van de eigen mailprovider). Zonder SMTP kun je facturen downloaden als PDF en markeren als verzonden.
+Stel je mailprovider in via *Instellingen → E-mail versturen* (KPN, Ziggo, Gmail, iCloud, Microsoft 365 zakelijk of handmatig). Voor Gmail en iCloud heb je een app-wachtwoord nodig. Persoonlijke Outlook.com/Hotmail-adressen worden niet ondersteund, omdat Microsoft daarvoor geen gewoon wachtwoord meer toestaat.
 
 ## Ontwikkelen
 

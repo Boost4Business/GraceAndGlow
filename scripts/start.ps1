@@ -1,5 +1,5 @@
 # Start Grace and Glow met Docker Desktop en opent de browser.
-$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Continue'
 Set-Location (Join-Path $PSScriptRoot '..')
 
 if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
@@ -24,8 +24,10 @@ if (-not (Test-Path '.env')) {
     $w2 = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($p2))
     if ($w1 -ne $w2) { Write-Host 'De wachtwoorden zijn niet gelijk.' -ForegroundColor Yellow }
     elseif ($w1.Length -lt 8) { Write-Host 'Te kort.' -ForegroundColor Yellow }
+    elseif ($w1.Contains("'")) { Write-Host 'Gebruik geen apostrof (\') in het wachtwoord.' -ForegroundColor Yellow; $w1 = '' }
   } until ($w1 -eq $w2 -and $w1.Length -ge 8)
-  (Get-Content '.env.example') -replace '^ADMIN_PASSWORD=.*', ("ADMIN_PASSWORD=" + $w1) | Set-Content '.env' -Encoding UTF8
+  $regels = Get-Content '.env.example' | ForEach-Object { if ($_ -like 'ADMIN_PASSWORD=*') { "ADMIN_PASSWORD='" + $w1 + "'" } else { $_ } }
+  [IO.File]::WriteAllLines((Join-Path (Get-Location) '.env'), [string[]]$regels)
 }
 
 $port = 3000
@@ -39,7 +41,7 @@ $env:APP_ADRESSEN = ($adressen -join ',')
 
 Write-Host 'Grace and Glow wordt gestart (de eerste keer duurt dit een paar minuten)...'
 docker compose up -d --build
-if ($LASTEXITCODE -ne 0) { Write-Host 'Starten mislukt.' -ForegroundColor Red; exit 1 }
+if ($LASTEXITCODE -ne 0) { Write-Host 'Starten mislukt. Kijk in Docker Desktop bij Containers voor de foutmelding.' -ForegroundColor Red; exit 1 }
 
 Start-Sleep 3
 Start-Process "http://localhost:$port"

@@ -18,10 +18,10 @@ if [ ! -f .env ]; then
   while true; do
     read -r -s -p "Wachtwoord (minstens 8 tekens): " W1; echo
     read -r -s -p "Nog een keer: " W2; echo
-    if [ "$W1" != "$W2" ]; then echo "De wachtwoorden zijn niet gelijk."; elif [ ${#W1} -lt 8 ]; then echo "Te kort."; else break; fi
+    if [ "$W1" != "$W2" ]; then echo "De wachtwoorden zijn niet gelijk."; elif [ ${#W1} -lt 8 ]; then echo "Te kort."; elif [[ "$W1" == *"'"* ]]; then echo "Gebruik geen apostrof (') in het wachtwoord."; else break; fi
   done
   while IFS= read -r regel; do
-    case "$regel" in ADMIN_PASSWORD=*) printf 'ADMIN_PASSWORD=%s\n' "$W1" ;; *) printf '%s\n' "$regel" ;; esac
+    case "$regel" in ADMIN_PASSWORD=*) printf "ADMIN_PASSWORD='%s'\n" "$W1" ;; *) printf '%s\n' "$regel" ;; esac
   done < .env.example > .env
   chmod 600 .env
 fi
