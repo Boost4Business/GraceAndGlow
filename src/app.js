@@ -10,7 +10,7 @@ import {
   prijsOp, metEinddata, volgendFactuurnummer, dashboard, vandaag, round2,
 } from './rules.js';
 import { factuurPdf } from './pdf.js';
-import { mailIngesteld, verstuurFactuur } from './mail.js';
+import { mailConfig, mailIngesteld, verstuurMail, mailFoutTekst, MAILPROVIDERS } from './mail.js';
 
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 
@@ -99,17 +99,23 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, env = pro
   };
 
   app.get('/api/me', h((_req, res) => res.json({
-    ok: true, mail: mailIngesteld(env), onderdelen: ONDERDELEN, uitgaveOnderdelen: UITGAVE_ONDERDELEN,
+    ok: true, mail: mailIngesteld(mailConfig(inst(), env)), mailproviders: MAILPROVIDERS,
+    adressen: String(env.APP_ADRESSEN || '').split(/[\s,]+/).filter((a) => /^https?:\/\/[\w.:\-\[\]]+$/.test(a)), onderdelen: ONDERDELEN, uitgaveOnderdelen: UITGAVE_ONDERDELEN,
     categorieen: CATEGORIEEN, betaalwijzen: BETAALWIJZEN, vandaag: vandaag(),
   })));
 
   // ---------- Instellingen ----------
-  app.get('/api/instellingen', h((_req, res) => res.json(inst())));
+  // Het SMTP-wachtwoord gaat nooit terug naar de browser
+  const instPubliek = () => { const i = inst(); const { smtp_pass, ...rest } = i; return { ...rest, smtp_pass_ingesteld: Boolean(smtp_pass) }; };
+  app.get('/api/instellingen', h((_req, res) => res.json(instPubliek())));
   app.put('/api/instellingen', h((req, res) => {
     const upd = db.prepare('UPDATE instellingen SET waarde = ? WHERE sleutel = ?');
     for (const k of Object.keys(STANDAARD_INSTELLINGEN)) {
       if (!(k in (req.body || {}))) continue;
       let v = tekst(req.body[k]);
+      if (k === 'smtp_pass' && !v) continue; // leeg = bestaand wachtwoord houden
+      if (k === 'smtp_port' && v && !(Number(v) > 0 && Number(v) < 65536)) fout(400, 'Ongeldige poort');
+      if (['smtp_secure', 'smtp_bcc'].includes(k)) v = v === 'true' ? 'true' : 'false';
       if (k === 'btw_regeling' && !['KOR', 'BTW-plichtig'].includes(v)) fout(400, 'Onbekende btw-regeling');
       if (['btw_tarief', 'reserve_pct'].includes(k)) {
         const n = Number(v.replace(',', '.'));
@@ -118,7 +124,8 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, env = pro
       }
       upd.run(v, k);
     }
-    res.json(inst());
+    if (req.body?.smtp_wissen) db.prepare("UPDATE instellingen SET waarde = '' WHERE sleutel LIKE 'smtp_%' AND sleutel NOT IN ('smtp_secure','smtp_bcc')").run();
+    res.json(instPubliek());
   }));
 
   // ---------- Klanten ----------
@@ -360,20 +367,34 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, env = pro
     res.send(pdf);
   }));
   app.post('/api/facturen/:id/mail', h(async (req, res) => {
-    if (!mailIngesteld(env)) fout(400, 'Mailen is nog niet ingesteld (SMTP-gegevens ontbreken)');
+    const cfg = mailConfig(inst(), env);
+    if (!mailIngesteld(cfg)) fout(400, 'Mailen is nog niet ingesteld. Vul bij Instellingen de gegevens van je mailprovider in.');
     const f = factuurVolledig(req.params.id);
     const aan = tekst(req.body?.aan || f.klant.email, 200);
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(aan)) fout(400, 'Geen geldig e-mailadres');
     const i = inst();
     const naam = i[`naam_${f.onderdeel.toLowerCase()}`] || f.onderdeel;
     const pdf = await factuurPdf(f, i);
-    await verstuurFactuur({
-      aan, afzender: i.email, bestandsnaam: `Factuur-${f.nummer}.pdf`, pdf,
-      onderwerp: `Factuur ${f.nummer} van ${naam}`,
-      tekst: tekst(req.body?.tekst, 5000) || `Beste ${f.klant.voornaam},\n\nBijgaand de factuur ${f.nummer} voor je behandeling bij ${naam}.\n\nHartelijke groet,\n${i.eigenaar}`,
-    }, env);
+    try {
+      await verstuurMail(cfg, {
+        aan, onderwerp: `Factuur ${f.nummer} van ${naam}`,
+        tekst: tekst(req.body?.tekst, 5000) || `Beste ${f.klant.voornaam},\n\nBijgaand de factuur ${f.nummer} voor je behandeling bij ${naam}.\n\nHartelijke groet,\n${i.eigenaar}`,
+        bijlagen: [{ filename: `Factuur-${f.nummer}.pdf`, content: pdf, contentType: 'application/pdf' }],
+      });
+    } catch (e) { fout(502, mailFoutTekst(e)); }
     if (f.status === 'concept') db.prepare("UPDATE facturen SET status = 'verzonden', verzonden_op = ? WHERE id = ?").run(vandaag(), f.id);
     res.json(factuurVolledig(f.id));
+  }));
+
+  app.post('/api/mail/test', h(async (req, res) => {
+    const cfg = mailConfig(inst(), env);
+    if (!mailIngesteld(cfg)) fout(400, 'Vul eerst de mailgegevens in en sla ze op');
+    const aan = tekst(req.body?.aan || cfg.from, 200);
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(aan)) fout(400, 'Geen geldig e-mailadres');
+    try {
+      await verstuurMail({ ...cfg, bcc: false }, { aan, onderwerp: 'Testmail van Grace and Glow', tekst: 'Het versturen van e-mail vanuit Grace and Glow werkt.' });
+    } catch (e) { fout(502, mailFoutTekst(e)); }
+    res.json({ ok: true, aan });
   }));
 
   // ---------- Uitgaven ----------

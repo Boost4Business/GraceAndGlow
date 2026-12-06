@@ -8,6 +8,7 @@ services:
     environment:
       PORT: "3000"
       DATA_DIR: /data
+      APP_ADRESSEN: ${APP_ADRESSEN:-}
     ports:
       - "${PORT:-3000}:3000"
     volumes:

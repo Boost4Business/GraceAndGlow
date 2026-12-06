@@ -195,10 +195,55 @@ const VIEWS = {
     </div><p class="note">Een wijziging van de btw-regeling geldt voor nieuwe behandelingen en uitgaven. Wat al is vastgelegd verandert niet.</p></div>
     <div class="card" style="margin-top:16px"><h2>Exporteren</h2><p class="note" style="margin-top:0">CSV-bestanden openen in Excel.</p><div class="row-actions">
       ${['klanten', 'behandelingen', 'facturen', 'uitgaven'].map((x) => `<a class="btn sm ghost" style="display:inline-flex;align-items:center;text-decoration:none" href="/api/export/${x}.csv">${x[0].toUpperCase() + x.slice(1)}</a>`).join('')}</div>
-      <p class="note">Mailen van facturen: ${META.mail ? 'ingesteld' : 'nog niet ingesteld (SMTP-gegevens in de serverconfiguratie)'}.</p></div></div></div>`;
+      </div></div></div>
+    <div class="grid2" style="margin-top:16px">${mailKaart(s)}${toegangKaart()}</div>`;
   },
 };
 let dienstCache = [], uitCache = [];
+
+// ---------- mail en toegang ----------
+function mailKaart(s) {
+  const P = META.mailproviders, prov = s.smtp_provider || (s.smtp_host ? 'anders' : '');
+  const f = (k, l, extra = '') => `<div><label for="m_${k}">${l}</label><input id="m_${k}" data-mail="smtp_${k}" value="${esc(s['smtp_' + k] ?? '')}" ${extra}></div>`;
+  return `<div class="card"><h2>E-mail versturen</h2>
+    <p class="note" style="margin-top:0">Facturen gaan vanaf je eigen mailadres, via je eigen mailprovider. Status: <b>${META.mail ? 'ingesteld' : 'nog niet ingesteld'}</b>.</p>
+    <div class="form">
+      <div class="full"><label for="m_provider">Mailprovider</label><select id="m_provider" data-mail="smtp_provider"><option value="">Kies je provider…</option>${Object.entries(P).map(([k, p]) => `<option value="${k}" ${k === prov ? 'selected' : ''}>${esc(p.naam)}</option>`).join('')}</select></div>
+      <p class="note full" id="m_tip" style="margin:0">${esc(P[prov]?.tip || '')}</p>
+      ${f('from', 'Je e-mailadres (afzender)', 'type="email" autocomplete="email"')}
+      ${f('user', 'Gebruikersnaam', 'autocomplete="username" placeholder="meestal je e-mailadres"')}
+      <div><label for="m_pass">Wachtwoord${s.smtp_pass_ingesteld ? ' (opgeslagen)' : ''}</label><input id="m_pass" data-mail="smtp_pass" type="password" autocomplete="new-password" placeholder="${s.smtp_pass_ingesteld ? 'leeg laten = niet wijzigen' : ''}"></div>
+      ${f('host', 'Server uitgaande mail (SMTP)')}
+      ${f('port', 'Poort', 'inputmode="numeric"')}
+      <div><label>&nbsp;</label><label class="chk"><input type="checkbox" id="m_secure" data-mail="smtp_secure" ${s.smtp_secure === 'true' ? 'checked' : ''}> SSL (poort 465)</label></div>
+      <div class="full"><label class="chk"><input type="checkbox" id="m_bcc" data-mail="smtp_bcc" ${s.smtp_bcc !== 'false' ? 'checked' : ''}> Stuur mij een kopie van elke factuurmail</label></div>
+    </div>
+    <div class="row-actions" style="margin-top:14px"><button class="btn" data-act="saveMail">Mailgegevens opslaan</button><button class="btn ghost" data-act="testMail">Testmail naar mezelf</button></div></div>`;
+}
+function toegangKaart() {
+  const adressen = [...new Set([location.origin, ...(META.adressen || [])])];
+  return `<div class="card"><h2>Op andere apparaten gebruiken</h2>
+    <p class="note" style="margin-top:0">De app draait op deze computer. Die moet aan staan om de app te gebruiken.</p>
+    <h3 style="font-size:16px;margin:14px 0 6px">Thuis (zelfde wifi)</h3>
+    <p style="margin:0">Open op je telefoon of tablet:</p>
+    ${adressen.map((a) => `<p style="font:700 20px Outfit,Inter,sans-serif;margin:6px 0;overflow-wrap:anywhere">${esc(a)}</p>`).join('')}
+    <p class="note">Werkt <i>localhost</i> niet op je telefoon, gebruik dan het adres met cijfers dat het startscript toont.</p>
+    <h3 style="font-size:16px;margin:14px 0 6px">Onderweg</h3>
+    <p style="margin:0">Installeer de gratis app <b>Tailscale</b> op deze computer en op je telefoon en log op beide in met hetzelfde account. Open dan <b>http://&lt;naam-van-deze-computer&gt;:3000</b>. Alleen jouw eigen apparaten kunnen erbij.</p>
+    <h3 style="font-size:16px;margin:14px 0 6px">Als app op je telefoon</h3>
+    <p style="margin:0">iPhone: Safari → deelknop → <i>Zet op beginscherm</i>. Android: Chrome → menu → <i>Toevoegen aan startscherm</i>.</p></div>`;
+}
+async function saveMail() {
+  const body = {};
+  document.querySelectorAll('[data-mail]').forEach((el) => { body[el.dataset.mail] = el.type === 'checkbox' ? String(el.checked) : el.value; });
+  if (!body.smtp_host) return toast('Vul de server voor uitgaande mail in');
+  if (!body.smtp_from) return toast('Vul je e-mailadres in');
+  if (!body.smtp_user) body.smtp_user = body.smtp_from;
+  await api('PUT', '/instellingen', body);
+  META = await api('GET', '/me');
+  toast('Mailgegevens opgeslagen');
+  render();
+}
 
 let cur = 'dashboard';
 async function render() {
@@ -443,6 +488,8 @@ document.addEventListener('click', run(async (e) => {
       document.querySelectorAll('[data-inst]').forEach((el) => { body[el.dataset.inst] = el.value; });
       await api('PUT', '/instellingen', body); return toast('Instellingen opgeslagen');
     }
+    case 'saveMail': return saveMail();
+    case 'testMail': { t.disabled = true; try { const r = await api('POST', '/mail/test', {}); toast('Testmail verstuurd naar ' + r.aan); } finally { t.disabled = false; } return; }
     case 'logout': await api('POST', '/logout'); return showLogin();
   }
 }));
@@ -452,6 +499,12 @@ document.addEventListener('change', run(async (e) => {
   if (t.id === 'fOnd') { filt.onderdeel = t.value; return render(); }
   if (t.id === 'fPer') { filt.per = t.value; return render(); }
   if (t.id === 'fSt') { filt.status = t.value; return render(); }
+  if (t.id === 'm_provider') {
+    const p = META.mailproviders[t.value];
+    if (p) { if (p.host) $('#m_host').value = p.host; $('#m_port').value = p.port; $('#m_secure').checked = p.secure; $('#m_tip').textContent = p.tip; }
+    return;
+  }
+  if (t.id === 'm_from' && !$('#m_user').value) { $('#m_user').value = t.value; return; }
   if (t.id === 'fJaar') { filt.jaar = t.value; return render(); }
   if (t.id === 'nbDat' && t.value) {
     dprijzen = await api('GET', '/diensten/prijzen-op/' + t.value);

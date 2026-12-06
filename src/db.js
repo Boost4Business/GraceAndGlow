@@ -100,6 +100,14 @@ export const STANDAARD_INSTELLINGEN = {
   btw_tarief: '0.21',
   reserve_pct: '0.30',
   betaaltermijn_dagen: '14',
+  smtp_provider: '',
+  smtp_host: '',
+  smtp_port: '587',
+  smtp_secure: 'false',
+  smtp_user: '',
+  smtp_pass: '',
+  smtp_from: '',
+  smtp_bcc: 'true',
 };
 
 // Assortiment uit het spreadsheet (tabblad Assortiment). Duur is een aanname.

@@ -1,0 +1,52 @@
+# Start Grace and Glow met Docker Desktop en opent de browser.
+$ErrorActionPreference = 'Stop'
+Set-Location (Join-Path $PSScriptRoot '..')
+
+if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
+  Write-Host 'Docker Desktop is niet gevonden. Installeer het via https://www.docker.com/products/docker-desktop/ en start dit script opnieuw.' -ForegroundColor Red
+  exit 1
+}
+docker info *> $null
+if ($LASTEXITCODE -ne 0) {
+  Write-Host 'Docker Desktop staat nog niet aan. Even starten...'
+  $dd = Join-Path $env:ProgramFiles 'Docker\Docker\Docker Desktop.exe'
+  if (Test-Path $dd) { Start-Process $dd }
+  for ($i = 0; $i -lt 60; $i++) { Start-Sleep 3; docker info *> $null; if ($LASTEXITCODE -eq 0) { break } }
+  if ($LASTEXITCODE -ne 0) { Write-Host 'Docker Desktop start niet. Open het zelf en probeer opnieuw.' -ForegroundColor Red; exit 1 }
+}
+
+if (-not (Test-Path '.env')) {
+  Write-Host 'Eerste keer starten: kies een wachtwoord voor de app.'
+  do {
+    $p1 = Read-Host 'Wachtwoord (minstens 8 tekens)' -AsSecureString
+    $p2 = Read-Host 'Nog een keer' -AsSecureString
+    $w1 = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($p1))
+    $w2 = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($p2))
+    if ($w1 -ne $w2) { Write-Host 'De wachtwoorden zijn niet gelijk.' -ForegroundColor Yellow }
+    elseif ($w1.Length -lt 8) { Write-Host 'Te kort.' -ForegroundColor Yellow }
+  } until ($w1 -eq $w2 -and $w1.Length -ge 8)
+  (Get-Content '.env.example') -replace '^ADMIN_PASSWORD=.*', ("ADMIN_PASSWORD=" + $w1) | Set-Content '.env' -Encoding UTF8
+}
+
+$port = 3000
+$m = Select-String -Path '.env' -Pattern '^PORT=(\d+)' | Select-Object -First 1
+if ($m) { $port = $m.Matches[0].Groups[1].Value }
+$ips = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+  Where-Object { $_.IPAddress -notmatch '^(127\.|169\.254\.)' -and $_.PrefixOrigin -ne 'WellKnown' } |
+  Select-Object -ExpandProperty IPAddress
+$adressen = ($ips | ForEach-Object { "http://${_}:$port" }) + "http://$($env:COMPUTERNAME.ToLower()):$port"
+$env:APP_ADRESSEN = ($adressen -join ',')
+
+Write-Host 'Grace and Glow wordt gestart (de eerste keer duurt dit een paar minuten)...'
+docker compose up -d --build
+if ($LASTEXITCODE -ne 0) { Write-Host 'Starten mislukt.' -ForegroundColor Red; exit 1 }
+
+Start-Sleep 3
+Start-Process "http://localhost:$port"
+Write-Host ''
+Write-Host 'Grace and Glow draait.' -ForegroundColor Green
+Write-Host "Op deze computer: http://localhost:$port"
+Write-Host 'Op je telefoon of tablet (zelfde wifi):'
+$adressen | ForEach-Object { Write-Host "  $_" }
+Write-Host ''
+Write-Host 'Windows kan vragen of Docker toegang tot het netwerk mag krijgen: kies Toestaan (prive-netwerk).'

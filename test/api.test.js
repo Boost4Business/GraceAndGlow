@@ -103,3 +103,17 @@ test('validatie geeft nette fouten', async () => {
   assert.equal((await api('POST', '/api/klanten', { achternaam: 'x' })).status, 400);
   assert.equal((await api('POST', '/api/behandelingen', { datum: '2026-13-01', klant_id: 1, regels: [] })).status, 400);
 });
+
+test('mailinstellingen: wachtwoord nooit terug, nette fout bij onbereikbare server', async () => {
+  assert.equal((await api('POST', '/api/mail/test', {})).status, 400);
+  const s = (await api('PUT', '/api/instellingen', { smtp_provider: 'anders', smtp_host: '127.0.0.1', smtp_port: '1', smtp_from: 'a@voorbeeld.nl', smtp_user: 'a@voorbeeld.nl', smtp_pass: 'geheim123' })).body;
+  assert.equal(s.smtp_pass, undefined);
+  assert.equal(s.smtp_pass_ingesteld, true);
+  // leeg wachtwoord laat bestaand wachtwoord staan
+  assert.equal((await api('PUT', '/api/instellingen', { smtp_pass: '' })).body.smtp_pass_ingesteld, true);
+  assert.equal((await api('GET', '/api/me')).body.mail, true);
+  const r = await api('POST', '/api/mail/test', {});
+  assert.equal(r.status, 502);
+  assert.match(r.body.fout, /Geen verbinding met de mailserver/);
+  assert.equal((await api('PUT', '/api/instellingen', { smtp_port: 'abc' })).status, 400);
+});
