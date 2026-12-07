@@ -163,3 +163,5 @@ input[type=date]{-webkit-appearance:none;appearance:none;display:flex;align-item
 input[type=date]::-webkit-date-and-time-value{text-align:left}
 input[type=file]{min-height:44px;padding:8px 11px}
 .head .btn,.row-actions .btn{flex:none}
+.login .product{margin:4px 0 0;text-align:center;font-size:12px;color:var(--mute);letter-spacing:.04em}
+.rail .foot .product{margin-top:10px;font-size:11px;opacity:.7;letter-spacing:.04em}
