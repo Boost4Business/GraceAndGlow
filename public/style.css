@@ -241,3 +241,14 @@ input[type=color]{height:44px;padding:4px;cursor:pointer}
 .betvink .form{margin-top:10px}
 .betvink .form[hidden]{display:none}
 [hidden]{display:none!important}
+/* Factureren: behandelingen kiezen */
+.fk-alle{padding:10px 0;border-bottom:1px solid var(--line);font-weight:600}
+.fk-klant{padding:10px 0;border-bottom:1px solid var(--line)}
+.fk-kop{font-weight:600;margin-bottom:4px}
+.fk-r{padding:6px 0 6px 28px;font-weight:400}
+.fk-r .fk-d{width:110px;flex:none;color:var(--mute)}
+.fk-r .fk-o{flex:1;min-width:0}
+.fk-r .fk-b{flex:none;font-variant-numeric:tabular-nums}
+.fk-tot{margin-right:auto;color:var(--mute);font-size:14px;align-self:center}
+@media (max-width:640px){.fk-r{flex-wrap:wrap;padding-left:28px}.fk-r .fk-d{width:auto}.fk-r .fk-o{flex-basis:100%;order:3;padding-left:28px}}
+.btn:disabled{opacity:.45;cursor:default}

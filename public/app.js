@@ -136,7 +136,7 @@ function meer() {
 }
 
 // ---------- tabellen ----------
-function behTable(list, { klant = true, actie = true } = {}) {
+function behTable(list, { klant = true, actie = false } = {}) {
   if (!list.length) return '<div class="empty">Geen behandelingen gevonden.</div>';
   return `<div class="scroll"><table class="list"><thead><tr><th>Datum</th>${klant ? '<th>Klant</th>' : ''}<th>Dienst</th><th class="num">Uren</th><th class="num">Bedrag</th><th>Status</th>${actie ? '<th></th>' : ''}</tr></thead><tbody>
   ${list.map((b) => `<tr class="click" data-beh="${b.id}" tabindex="0"><td class="xh nw">${dnl(b.datum)}</td>
@@ -208,7 +208,8 @@ const VIEWS = {
     const L = await api('GET', '/behandelingen?' + qs({ ...periode(), onderdeel: filt.onderdeel, q: filt.q, betaald: filt.bet }));
     behCache = L;
     const onb = L.filter((b) => !b.factuur_id && !b.betaald_op).length;
-    return `<div class="head"><div><h1>Behandelingen</h1><p>${L.length} behandelingen${filt.bet ? '' : ` · ${onb} zonder factuur en nog niet betaald`}</p></div><button class="btn" data-act="newBeh">+ Nieuwe behandeling</button></div>
+    return `<div class="head"><div><h1>Behandelingen</h1><p>${L.length} behandelingen${filt.bet ? '' : ` · ${onb} zonder factuur en nog niet betaald`}</p></div>
+      <div class="row-actions nowrap">${mag('facturen') ? '<button class="btn ghost" data-act="facKeuze">Factureren</button>' : ''}<button class="btn" data-act="newBeh">+ Nieuwe behandeling</button></div></div>
       <div class="filters"><input id="fQ" placeholder="Zoek klant of dienst" value="${esc(filt.q)}" aria-label="Zoeken">${ondSel()}${perSel()}<select id="fBet" aria-label="Betaald">${opts(['', '0'], filt.bet, { '': 'Alle behandelingen', 0: 'Onbetaald' })}</select></div>
       <div class="card">${behTable(L)}</div>`;
   },
@@ -602,6 +603,41 @@ async function saveBeh(factureren) {
   closeDlg();
   if (factureren && r.facturen.length) { await render(); return showFac(r.facturen[0].id); }
   toast(`${r.behandelingen.length} behandeling(en) opgeslagen`);
+  render();
+}
+
+// Factureren: open behandelingen kiezen (per klant), alles selecteren
+async function facKeuze() {
+  const L = (await api('GET', '/behandelingen?betaald=0')).sort((a, b) => a.klant_naam.localeCompare(b.klant_naam) || a.datum.localeCompare(b.datum));
+  if (!L.length) return toast('Er zijn geen open behandelingen om te factureren');
+  const perKlant = {};
+  L.forEach((b) => (perKlant[b.klant_id] = perKlant[b.klant_id] || []).push(b));
+  openDlg('Factureren', `<p class="sub" style="margin-top:0">Kies de behandelingen die je wilt factureren. Per klant (en per onderdeel) komt er één conceptfactuur.</p>
+    <label class="chk fk-alle"><input type="checkbox" id="fkAlle"> Alles selecteren (${L.length})</label>
+    <div class="fk">${Object.values(perKlant).map((g) => `<div class="fk-klant"><label class="chk fk-kop"><input type="checkbox" data-fkklant="${g[0].klant_id}"> ${esc(g[0].klant_naam)}</label>
+      ${g.map((b) => `<label class="chk fk-r"><input type="checkbox" data-fk="${b.id}" data-fkk="${b.klant_id}" data-bedrag="${b.prijs}"><span class="fk-d">${dnl(b.datum)}</span><span class="fk-o">${dot(b.onderdeel)}${esc(b.omschrijving)}</span><span class="fk-b">${eur(b.prijs)}</span></label>`).join('')}</div>`).join('')}</div>`,
+  '<span class="fk-tot" id="fkTot">Niets geselecteerd</span><button class="btn ghost" data-close>Annuleren</button><button class="btn" data-act="facKeuzeOk" id="fkOk" disabled>Factureren</button>');
+}
+function fkTel() {
+  const aan = [...document.querySelectorAll('[data-fk]:checked')];
+  const alle = document.querySelectorAll('[data-fk]');
+  document.querySelectorAll('[data-fkklant]').forEach((k) => {
+    const r = [...document.querySelectorAll(`[data-fkk="${k.dataset.fkklant}"]`)];
+    k.checked = r.every((x) => x.checked); k.indeterminate = !k.checked && r.some((x) => x.checked);
+  });
+  $('#fkAlle').checked = aan.length === alle.length; $('#fkAlle').indeterminate = aan.length > 0 && aan.length < alle.length;
+  const klanten = new Set(aan.map((x) => x.dataset.fkk)).size;
+  $('#fkTot').textContent = aan.length ? `${aan.length} behandeling(en), ${klanten} klant(en) · ${eur(aan.reduce((s, x) => s + Number(x.dataset.bedrag), 0))}` : 'Niets geselecteerd';
+  $('#fkOk').disabled = !aan.length;
+}
+async function facKeuzeOk() {
+  const perKlant = {};
+  document.querySelectorAll('[data-fk]:checked').forEach((x) => (perKlant[x.dataset.fkk] = perKlant[x.dataset.fkk] || []).push(Number(x.dataset.fk)));
+  $('#fkOk').disabled = true;
+  let n = 0;
+  for (const ids of Object.values(perKlant)) n += (await api('POST', '/facturen', { behandeling_ids: ids })).length;
+  closeDlg();
+  toast(`${n} conceptfactuur/-facturen aangemaakt. Je vindt ze bij Facturen.`);
   render();
 }
 
@@ -1033,6 +1069,8 @@ document.addEventListener('click', run(async (e) => {
   if ('savedienst' in d) return saveDienst(d.savedienst ? +d.savedienst : null);
   switch (d.act) {
     case 'newBeh': return newBeh();
+    case 'facKeuze': return facKeuze();
+    case 'facKeuzeOk': return facKeuzeOk();
     case 'newOnd': return ondForm(null);
     case 'bankAuto': { const r = await api('POST', '/bank/auto'); toast(`${r.gekoppeld} transactie(s) gekoppeld`); return render(); }
     case 'saveModPr': {
@@ -1094,6 +1132,9 @@ document.addEventListener('change', run(async (e) => {
   if (t.id === 'fPer') { filt.per = t.value; return render(); }
   if (t.id === 'fSt') { filt.status = t.value; return render(); }
   if (t.id === 'fBet') { filt.bet = t.value; return render(); }
+  if (t.id === 'fkAlle') { document.querySelectorAll('[data-fk]').forEach((x) => { x.checked = t.checked; }); return fkTel(); }
+  if (t.dataset.fkklant) { document.querySelectorAll(`[data-fkk="${t.dataset.fkklant}"]`).forEach((x) => { x.checked = t.checked; }); return fkTel(); }
+  if (t.dataset.fk) return fkTel();
   if (t.dataset.betvink) {
     const p = t.dataset.betvink;
     $('#' + p + 'BetV').hidden = !t.checked;
