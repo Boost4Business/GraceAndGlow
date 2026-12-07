@@ -1,8 +1,8 @@
-# Grace and Glow
+# B4B Praktijk
 
-Administratie-app voor Almiralda Bijker (Mooi Gedaan Nagelstyling en de kleurencoach): klanten, behandelingen, facturen, uitgaven, assortiment met prijshistorie en een dashboard met winst, belastingreserve en netto uurloon per onderdeel.
+Praktijkadministratie van Boost4Business, hier ingericht voor Almiralda Bijker (Mooi Gedaan Nagelstyling en de kleurencoach): klanten, behandelingen, facturen, uitgaven, assortiment met prijshistorie en een dashboard met winst, belastingreserve en netto uurloon per onderdeel.
 
-De app vervangt het spreadsheet *Grace and Glow 2026 v4*. Alle functionaliteit staat beschreven in de [functionele omschrijving](https://claude.ai/artifact/23CeRnojb4J2sxTxrZzWr7). Werkwijze: bij elke wijziging eerst de functionele omschrijving bijwerken, daarna de app.
+Projectnaam (intern): Grace and Glow. In de app zelf staan alleen de handelsnamen van de klant, uit Instellingen. De app vervangt het spreadsheet *Grace and Glow 2026 v4*. Alle functionaliteit staat beschreven in de [functionele omschrijving](https://claude.ai/artifact/23CeRnojb4J2sxTxrZzWr7). Werkwijze: bij elke wijziging eerst de functionele omschrijving bijwerken, daarna de app.
 
 ## Installeren op je eigen computer
 

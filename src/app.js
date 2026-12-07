@@ -14,6 +14,8 @@ import { factuurPdf } from './pdf.js';
 import { backupMiddleware } from './backup.js';
 import { mailConfig, mailIngesteld, verstuurMail, mailFoutTekst, MAILPROVIDERS } from './mail.js';
 
+/** Productnaam van de app; de handelsnamen van de klant komen uit Instellingen. */
+export const PRODUCT = 'B4B Praktijk';
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 
 class Fout extends Error {
@@ -91,13 +93,13 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
         namen.push({ naam, ondertitel: (i[`ondertitel_${o.toLowerCase()}`] || '').trim(), logo });
       }
     }
-    return namen.length ? namen : [{ naam: 'Administratie', ondertitel: '' }];
+    return namen.length ? namen : [{ naam: PRODUCT, ondertitel: '' }];
   };
   app.get('/api/merk', (_req, res) => res.json({ namen: merk() }));
   app.get('/manifest.webmanifest', (_req, res) => {
     const n = merk().map((x) => x.naam);
     res.type('application/manifest+json').send(JSON.stringify({
-      name: n.join(' · '), short_name: n[0].split(' ').slice(0, 2).join(' '), start_url: '/', display: 'standalone',
+      name: PRODUCT, short_name: PRODUCT, description: n.join(' · '), start_url: '/', display: 'standalone',
       background_color: '#ffffff', theme_color: '#6e1540', icons: [{ src: 'icon.svg', sizes: 'any', type: 'image/svg+xml' }],
     }));
   });

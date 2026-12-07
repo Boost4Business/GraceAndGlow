@@ -8,7 +8,8 @@ const NAV = [['dashboard', 'Dashboard'], ['behandelingen', 'Behandelingen'], ['k
   ['uitgaven', 'Uitgaven'], ['assortiment', 'Assortiment'], ['instellingen', 'Instellingen']];
 const TABS = [['dashboard', 'Overzicht'], ['behandelingen', 'Behandelingen'], ['klanten', 'Klanten'], ['facturen', 'Facturen']];
 const MEER = ['uitgaven', 'assortiment', 'instellingen'];
-let MERK = [{ naam: 'Administratie', ondertitel: '' }];
+const PRODUCT = 'B4B Praktijk';
+let MERK = [{ naam: PRODUCT, ondertitel: '' }];
 const merkNamen = () => MERK.map((m) => m.naam);
 const MAANDEN = ['jan', 'feb', 'mrt', 'apr', 'mei', 'jun', 'jul', 'aug', 'sep', 'okt', 'nov', 'dec'];
 
@@ -70,7 +71,7 @@ function showLogin() {
   if (dlg.open) dlg.close();
   root.innerHTML = `<div class="login"><form id="loginForm"><div class="merk">${MERK.find((m) => m.logo) ? `<img class="logo" src="${MERK.find((m) => m.logo).logo}.png" alt="">` : ''}${MERK.map((m) => `<h1>${esc(m.naam)}</h1>${m.ondertitel ? `<p>${esc(m.ondertitel)}</p>` : ''}`).join('')}</div>
     <div><label for="pw">Wachtwoord</label><input id="pw" type="password" autocomplete="current-password" required autofocus></div>
-    <button class="btn" type="submit">Inloggen</button><div class="err" id="loginErr"></div></form></div>`;
+    <button class="btn" type="submit">Inloggen</button><div class="err" id="loginErr"></div><p class="product">${PRODUCT}</p></form></div>`;
   $('#loginForm').onsubmit = async (e) => {
     e.preventDefault();
     try { await api('POST', '/login', { wachtwoord: $('#pw').value }); await start(); }
@@ -85,7 +86,7 @@ function shell(cur, inner) {
     + `<a href="#" data-act="meer" class="${MEER.includes(cur) ? 'on' : ''}">Meer</a>`;
   root.innerHTML = `<div class="app"><nav class="rail" aria-label="Hoofdmenu">
     <div class="brand">${MERK.find((m) => m.logo) ? `<img class="logo" src="${MERK.find((m) => m.logo).logo}-wit.png" alt="">` : '<img src="icon.svg" width="30" height="30" alt="">'}<span>${merkNamen().map(esc).join('<br>')}</span></div>${nav}
-    <div class="foot">${META.gebruiker ? `<div class="wie">${esc(META.gebruiker)}</div>` : ''}<a href="#" data-act="logout" style="padding:0;color:inherit">Uitloggen</a></div></nav>
+    <div class="foot">${META.gebruiker ? `<div class="wie">${esc(META.gebruiker)}</div>` : ''}<a href="#" data-act="logout" style="padding:0;color:inherit">Uitloggen</a><div class="product">${PRODUCT}</div></div></nav>
     <main id="main">${inner}</main></div><nav class="tabs" aria-label="Menu">${tabs}</nav>`;
 }
 function meer() {
@@ -601,7 +602,7 @@ document.addEventListener('keydown', (e) => {
 window.addEventListener('hashchange', () => { filt.q = ''; render(); window.scrollTo(0, 0); });
 
 async function start() {
-  try { MERK = (await api('GET', '/merk')).namen; document.title = merkNamen().join(' · '); } catch { /* standaardnaam */ }
+  try { MERK = (await api('GET', '/merk')).namen; document.title = `${merkNamen().join(' · ')} · ${PRODUCT}`; } catch { /* standaardnaam */ }
   try { META = await api('GET', '/me'); } catch { return; }
   render();
 }
