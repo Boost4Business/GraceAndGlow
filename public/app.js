@@ -178,7 +178,7 @@ const VIEWS = {
 
   async assortiment() {
     dienstCache = await api('GET', '/diensten');
-    return `<div class="head"><div><h1>Assortiment</h1><p>Klik op een dienst om naam of duur te wijzigen. Een nieuwe behandeling krijgt de prijs die op de behandeldatum geldt.</p></div><div class="row-actions nowrap"><button class="btn ghost" data-act="procent">Prijzen aanpassen met %</button><button class="btn" data-act="newDienst">+ Nieuwe dienst</button></div></div>
+    return `<div class="head"><div><h1>Assortiment</h1><p>Klik op een dienst om naam, duur of actief te wijzigen. Inactieve diensten zie je wel, maar ze zijn niet te kiezen bij een nieuwe behandeling. Een nieuwe behandeling krijgt de prijs die op de behandeldatum geldt.</p></div><div class="row-actions nowrap"><button class="btn ghost" data-act="procent">Prijzen aanpassen met %</button><button class="btn" data-act="newDienst">+ Nieuwe dienst</button></div></div>
       ${META.onderdelen.map((o) => {
         const L = dienstCache.filter((d) => d.onderdeel === o);
         return `<div class="card" style="margin-bottom:14px"><h2>${tag(o)}</h2>${L.length ? `<div class="scroll"><table class="list"><thead><tr><th>Dienst</th><th class="num">Duur</th><th class="num">Prijs nu</th><th>Gepland</th><th>Actief</th><th></th></tr></thead><tbody>
@@ -436,14 +436,15 @@ function dienstForm(id) {
   openDlg(d ? 'Dienst wijzigen' : 'Nieuwe dienst', `<div class="form"><div class="full"><label for="dN">Naam</label><input id="dN" value="${esc(d?.naam ?? '')}"></div>
     <div><label for="dO">Onderdeel</label><select id="dO">${opts(META.onderdelen, d?.onderdeel)}</select></div>
     <div><label for="dD">Standaardduur (uur)</label><input id="dD" inputmode="decimal" value="${dec(d?.duur ?? '')}"></div>
+    <div class="full"><label class="chk"><input type="checkbox" id="dA" ${!d || d.actief ? 'checked' : ''}> Actief (te kiezen bij een nieuwe behandeling)</label></div>
     ${d ? '' : `<div><label for="dP">Prijs incl. btw</label><input id="dP" inputmode="decimal"></div><div><label for="dV">Prijs geldig vanaf</label><input id="dV" type="date" value="${vandaag()}"></div>`}</div>
     ${d ? '<p class="note">De prijs wijzig je via Prijs wijzigen, met een ingangsdatum.</p>' : ''}`,
   `<button class="btn ghost" data-close>Annuleren</button><button class="btn" data-savedienst="${id || ''}">Opslaan</button>`);
 }
 async function saveDienst(id) {
-  const body = { naam: v('dN'), onderdeel: v('dO'), duur: num(v('dD')) };
+  const body = { naam: v('dN'), onderdeel: v('dO'), duur: num(v('dD')), actief: $('#dA').checked };
   if (id) await api('PUT', '/diensten/' + id, body);
-  else await api('POST', '/diensten', { ...body, prijs: num(v('dP')), van: v('dV') });
+  else { const n = await api('POST', '/diensten', { ...body, prijs: num(v('dP')), van: v('dV') }); if (!body.actief) await api('PUT', '/diensten/' + n.id, { actief: false }); }
   closeDlg(); toast('Dienst opgeslagen'); render();
 }
 function showPrijs(id) {
