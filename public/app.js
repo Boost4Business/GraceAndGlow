@@ -689,6 +689,28 @@ document.addEventListener('keydown', (e) => {
 });
 window.addEventListener('hashchange', () => { filt.q = ''; render(); window.scrollTo(0, 0); });
 
+// Oogje bij elk wachtwoordveld: tik om het ingetypte wachtwoord te tonen of te verbergen
+const OOG = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+const OOG_DICHT = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3l18 18"/><path d="M10.6 5.1A10.8 10.8 0 0 1 12 5c6.4 0 10 7 10 7a17.6 17.6 0 0 1-3.2 4.2M6.6 6.6C3.8 8.4 2 12 2 12s3.6 7 10 7a10 10 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>';
+function oogjes() {
+  document.querySelectorAll('input[type=password]:not([data-oog])').forEach((i) => {
+    i.dataset.oog = '1';
+    const w = document.createElement('span'); w.className = 'pw';
+    i.parentNode.insertBefore(w, i); w.appendChild(i);
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'oog'; b.innerHTML = OOG; b.setAttribute('aria-label', 'Wachtwoord tonen'); b.setAttribute('aria-pressed', 'false');
+    b.onclick = () => {
+      const tonen = i.type === 'password';
+      i.type = tonen ? 'text' : 'password';
+      b.innerHTML = tonen ? OOG_DICHT : OOG;
+      b.setAttribute('aria-label', tonen ? 'Wachtwoord verbergen' : 'Wachtwoord tonen'); b.setAttribute('aria-pressed', String(tonen));
+      i.focus();
+    };
+    w.appendChild(b);
+  });
+}
+new MutationObserver(oogjes).observe(document.body, { childList: true, subtree: true });
+
 async function start() {
   try { MERK = (await api('GET', '/merk')).namen; document.title = `${merkNamen().join(' · ')} · ${PRODUCT}`; } catch { /* standaardnaam */ }
   try { META = await api('GET', '/me'); } catch { return; }

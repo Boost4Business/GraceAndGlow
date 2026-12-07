@@ -168,3 +168,6 @@ input[type=file]{min-height:44px;padding:8px 11px}
 .rail .foot a.wie{padding:0;display:block;color:#fff;font-weight:600;font-size:14px;margin-bottom:2px}.rail .foot a.wie:hover{background:none;text-decoration:underline}
 /* Tegels: label boven, getal altijd onderaan op één lijn */
 .kpi{display:flex;flex-direction:column;justify-content:space-between;gap:4px}.kpi b{margin-top:auto}
+.pw{position:relative;display:block}.pw input{padding-right:48px}
+.oog{position:absolute;right:3px;top:50%;transform:translateY(-50%);width:40px;height:38px;border:0;border-radius:8px;background:none;color:var(--mute);cursor:pointer;display:grid;place-items:center;padding:0}
+.oog:hover{color:var(--berry)}.oog:focus-visible{outline:3px solid var(--gold)}
