@@ -20,3 +20,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: docker build -t grace-and-glow:ci .
+  deploy:
+    # Zet de nieuwe versie online bij mijn.host: roept de deploy-webhook van DirectAdmin (Git) aan.
+    # De app ziet daarna zelf dat er nieuwe bestanden zijn, installeert pakketten en herstart.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - name: Deploy-webhook aanroepen
+        env:
+          DEPLOY_WEBHOOK_URL: ${{ secrets.DEPLOY_WEBHOOK_URL }}
+        run: |
+          if [ -z "$DEPLOY_WEBHOOK_URL" ]; then
+            echo "Geheim DEPLOY_WEBHOOK_URL ontbreekt; niets online gezet."; exit 0
+          fi
+          curl -fsS -m 120 -X POST "$DEPLOY_WEBHOOK_URL" -o /dev/null -w "HTTP %{http_code}\n"
