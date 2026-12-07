@@ -16,7 +16,7 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 if (-not (Test-Path '.env')) {
-  Write-Host 'Eerste keer starten: kies een wachtwoord voor de app.'
+  Write-Host 'Eerste keer starten: kies een wachtwoord voor de beheerder (gebruikersnaam: beheerder).'
   do {
     $p1 = Read-Host 'Wachtwoord (minstens 8 tekens)' -AsSecureString
     $p2 = Read-Host 'Nog een keer' -AsSecureString

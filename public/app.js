@@ -49,6 +49,7 @@ async function api(method, url, body) {
     body: body ? (isForm ? body : JSON.stringify(body)) : undefined,
   });
   if (r.status === 401 && url !== '/login') { showLogin(); throw new Error('Niet ingelogd'); }
+  if (r.status === 403 && url !== '/wachtwoord' && META?.ik?.moet_wijzigen) { showWijzig(); throw new Error('Niet ingelogd'); }
   const data = r.headers.get('content-type')?.includes('json') ? await r.json() : null;
   if (!r.ok) throw new Error(data?.fout || 'Er ging iets mis');
   return data;
@@ -70,13 +71,38 @@ const perSel = () => `<select id="fPer" aria-label="Periode">${opts(['jaar', 'kw
 function showLogin() {
   if (dlg.open) dlg.close();
   root.innerHTML = `<div class="login"><form id="loginForm"><div class="merk">${MERK.find((m) => m.logo) ? `<img class="logo" src="${MERK.find((m) => m.logo).logo}.png" alt="">` : ''}${MERK.map((m) => `<h1>${esc(m.naam)}</h1>${m.ondertitel ? `<p>${esc(m.ondertitel)}</p>` : ''}`).join('')}</div>
-    <div><label for="pw">Wachtwoord</label><input id="pw" type="password" autocomplete="current-password" required autofocus></div>
+    <div><label for="gn">Gebruikersnaam</label><input id="gn" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus></div>
+    <div><label for="pw">Wachtwoord</label><input id="pw" type="password" autocomplete="current-password" required></div>
     <button class="btn" type="submit">Inloggen</button><div class="err" id="loginErr"></div><p class="product">${PRODUCT}</p></form></div>`;
   $('#loginForm').onsubmit = async (e) => {
     e.preventDefault();
-    try { await api('POST', '/login', { wachtwoord: $('#pw').value }); await start(); }
+    try { await api('POST', '/login', { gebruikersnaam: $('#gn').value.trim(), wachtwoord: $('#pw').value }); await start(); }
     catch (err) { $('#loginErr').textContent = err.message; }
   };
+}
+
+// Eerste keer inloggen met een initieel wachtwoord: eerst een eigen wachtwoord kiezen
+function showWijzig() {
+  if (dlg.open) dlg.close();
+  root.innerHTML = `<div class="login"><form id="wwForm"><div class="merk"><h1>Welkom${META?.gebruiker ? ' ' + esc(META.gebruiker) : ''}</h1><p>Kies een eigen wachtwoord voordat je verdergaat.</p></div>
+    ${wwVelden()}<button class="btn" type="submit">Wachtwoord opslaan</button><div class="err" id="wwErr"></div>
+    <p class="product"><a href="#" data-act="logout" style="color:inherit">Uitloggen</a></p></form></div>`;
+  $('#wwForm').onsubmit = async (e) => {
+    e.preventDefault();
+    try { await wachtwoordOpslaan(); META = await api('GET', '/me'); toast('Je wachtwoord is opgeslagen'); render(); }
+    catch (err) { $('#wwErr').textContent = err.message; }
+  };
+}
+const wwVelden = () => `<div><label for="wwH">Huidig wachtwoord</label><input id="wwH" type="password" autocomplete="current-password" required></div>
+  <div><label for="wwN">Nieuw wachtwoord (minstens 8 tekens)</label><input id="wwN" type="password" autocomplete="new-password" minlength="8" required></div>
+  <div><label for="wwN2">Nieuw wachtwoord nog een keer</label><input id="wwN2" type="password" autocomplete="new-password" required></div>`;
+async function wachtwoordOpslaan() {
+  if ($('#wwN').value !== $('#wwN2').value) throw new Error('De nieuwe wachtwoorden zijn niet gelijk');
+  await api('POST', '/wachtwoord', { huidig: $('#wwH').value, nieuw: $('#wwN').value });
+}
+function mijnWachtwoord() {
+  openDlg('Mijn wachtwoord wijzigen', `<div class="form" style="grid-template-columns:minmax(0,1fr)">${wwVelden()}</div><div class="err" id="wwErr"></div>`,
+    '<button class="btn ghost" data-close>Annuleren</button><button class="btn" data-act="wwOpslaan">Opslaan</button>');
 }
 
 // ---------- shell ----------
@@ -86,11 +112,11 @@ function shell(cur, inner) {
     + `<a href="#" data-act="meer" class="${MEER.includes(cur) ? 'on' : ''}">Meer</a>`;
   root.innerHTML = `<div class="app"><nav class="rail" aria-label="Hoofdmenu">
     <div class="brand">${MERK.find((m) => m.logo) ? `<img class="logo" src="${MERK.find((m) => m.logo).logo}-wit.png" alt="">` : '<img src="icon.svg" width="30" height="30" alt="">'}<span>${merkNamen().map(esc).join('<br>')}</span></div>${nav}
-    <div class="foot">${META.gebruiker ? `<div class="wie">${esc(META.gebruiker)}</div>` : ''}<a href="#" data-act="logout" style="padding:0;color:inherit">Uitloggen</a><div class="product">${PRODUCT}</div></div></nav>
+    <div class="foot"><a href="#" class="wie" data-act="mijnWw" title="Mijn wachtwoord wijzigen">${esc(META.ik?.naam || META.gebruiker || '')}</a><a href="#" data-act="logout" style="padding:0;color:inherit">Uitloggen</a><div class="product">${PRODUCT}</div></div></nav>
     <main id="main">${inner}</main></div><nav class="tabs" aria-label="Menu">${tabs}</nav>`;
 }
 function meer() {
-  openDlg('Meer', `<div class="meer">${MEER.map((h) => `<a href="#${h}" data-go="${h}">${NAV.find((n) => n[0] === h)[1]}</a>`).join('')}<a href="#" data-act="logout">Uitloggen</a></div>`);
+  openDlg('Meer', `<div class="meer">${MEER.map((h) => `<a href="#${h}" data-go="${h}">${NAV.find((n) => n[0] === h)[1]}</a>`).join('')}<a href="#" data-act="mijnWw">Mijn wachtwoord wijzigen</a><a href="#" data-act="logout">Uitloggen</a></div>`);
 }
 
 // ---------- tabellen ----------
@@ -193,7 +219,7 @@ const VIEWS = {
   async instellingen() {
     const s = await api('GET', '/instellingen');
     const f = (k, l, extra = '') => `<div><label for="s_${k}">${l}</label><input id="s_${k}" data-inst="${k}" value="${esc(s[k])}" ${extra}></div>`;
-    const T = [['bedrijf', 'Bedrijf'], ['belasting', 'Belasting en facturen'], ['mail', 'E-mail'], ['apparaten', 'Apparaten en export']];
+    const T = [['bedrijf', 'Bedrijf'], ['belasting', 'Belasting en facturen'], ['mail', 'E-mail'], ['apparaten', 'Apparaten en export'], ...(META.ik?.rol === 'beheerder' ? [['gebruikers', 'Gebruikers']] : [])];
     const opslaan = '<div class="row-actions" style="margin-top:16px"><button class="btn" data-act="saveInst">Opslaan</button></div>';
     let body = '';
     if (instTab === 'bedrijf') body = `<div class="card"><h2>Handelsnamen</h2><p class="note" style="margin-top:0">Deze namen staan op facturen, in mails en in de app.</p><div class="form">
@@ -208,6 +234,7 @@ const VIEWS = {
       ${f('betaaltermijn_dagen', 'Betaaltermijn (dagen)', 'inputmode="numeric"')}
     </div><p class="note">Een wijziging van de btw-regeling geldt voor nieuwe behandelingen en uitgaven. Wat al is vastgelegd verandert niet.</p>${opslaan}</div>`;
     else if (instTab === 'mail') body = `<div class="narrow">${mailKaart(s)}</div>`;
+    else if (instTab === 'gebruikers') body = await gebruikersKaart();
     else body = `<div class="grid2">${toegangKaart()}<div class="card"><h2>Exporteren</h2><p class="note" style="margin-top:0">CSV-bestanden openen in Excel.</p><div class="row-actions">
       ${['klanten', 'behandelingen', 'facturen', 'uitgaven'].map((x) => `<a class="btn sm ghost" style="display:inline-flex;align-items:center;text-decoration:none" href="/api/export/${x}.csv">${x[0].toUpperCase() + x.slice(1)}</a>`).join('')}</div></div></div>`;
     return `<div class="head"><div><h1>Instellingen</h1></div></div>
@@ -215,7 +242,36 @@ const VIEWS = {
       ${body}`;
   },
 };
-let instTab = 'bedrijf';
+let instTab = 'bedrijf', gebrCache = [];
+async function gebruikersKaart() {
+  gebrCache = await api('GET', '/gebruikers');
+  return `<div class="card"><div class="head" style="margin:0 0 8px"><div><h2>Gebruikers</h2><p class="note" style="margin:4px 0 0">Iedere gebruiker logt in met een eigen gebruikersnaam en wachtwoord. Een nieuwe gebruiker kiest bij de eerste keer inloggen een eigen wachtwoord.</p></div><button class="btn" data-act="newGebr">+ Nieuwe gebruiker</button></div>
+    <div class="scroll"><table class="list"><thead><tr><th>Naam</th><th>Gebruikersnaam</th><th>Rol</th><th>Status</th></tr></thead><tbody>
+    ${gebrCache.map((g) => `<tr class="click${g.actief ? '' : ' off'}" data-gebr="${g.id}" tabindex="0"><td class="a">${esc(g.naam)}${g.id === META.ik.id ? ' <span class="note">(jij)</span>' : ''}</td><td class="c">${esc(g.gebruikersnaam)}</td><td class="b">${g.rol}</td>
+      <td class="d"><span class="tag ${g.actief ? (g.moet_wijzigen ? 'st-verzonden' : 'st-betaald') : 'st-concept'}">${!g.actief ? 'inactief' : g.moet_wijzigen ? 'nog niet ingelogd' : 'actief'}</span></td></tr>`).join('')}</tbody></table></div></div>`;
+}
+function gebrForm(id) {
+  const g = id ? gebrCache.find((x) => x.id === id) : { naam: '', gebruikersnaam: '', rol: 'gebruiker', actief: 1 };
+  openDlg(id ? 'Gebruiker wijzigen' : 'Nieuwe gebruiker', `<div class="form">
+    <div><label for="gN">Naam</label><input id="gN" value="${esc(g.naam)}" placeholder="bijv. Almiralda Bijker"></div>
+    <div><label for="gG">Gebruikersnaam</label><input id="gG" value="${esc(g.gebruikersnaam)}" autocapitalize="none" spellcheck="false" placeholder="bijv. almiralda"></div>
+    <div><label for="gR">Rol</label><select id="gR">${opts(['gebruiker', 'beheerder'], g.rol, { gebruiker: 'Gebruiker', beheerder: 'Beheerder (ook gebruikers beheren)' })}</select></div>
+    <div><label for="gW">${id ? 'Nieuw initieel wachtwoord' : 'Initieel wachtwoord'}</label><input id="gW" autocomplete="off" placeholder="${id ? 'leeg laten = niet wijzigen' : 'minstens 8 tekens'}"></div>
+    ${id ? `<div class="full"><label class="chk"><input type="checkbox" id="gA" ${g.actief ? 'checked' : ''}> Actief (kan inloggen)</label></div>` : ''}</div>
+    <p class="note">Geef het initiële wachtwoord door aan de gebruiker. Bij de eerste keer inloggen kiest zij of hij een eigen wachtwoord.</p>`,
+  `<button class="btn ghost" data-close>Annuleren</button><button class="btn" data-savegebr="${id || ''}">Opslaan</button>`);
+}
+async function saveGebr(id) {
+  const body = { naam: v('gN'), gebruikersnaam: v('gG'), rol: v('gR') };
+  const w = $('#gW').value;
+  if (id) {
+    await api('PUT', '/gebruikers/' + id, { ...body, actief: $('#gA').checked });
+    if (w) await api('POST', `/gebruikers/${id}/wachtwoord`, { wachtwoord: w });
+  } else await api('POST', '/gebruikers', { ...body, wachtwoord: w });
+  closeDlg(); toast(w ? 'Opgeslagen. Geef het initiële wachtwoord door.' : 'Gebruiker opgeslagen');
+  if (id === META.ik.id) META = await api('GET', '/me');
+  render();
+}
 let dienstCache = [], uitCache = [];
 
 // ---------- mail en toegang ----------
@@ -475,7 +531,7 @@ async function reloadDienst(id) { dienstCache = await api('GET', '/diensten'); r
 
 // ---------- events ----------
 document.addEventListener('click', run(async (e) => {
-  const t = e.target.closest('[data-act],[data-close],[data-ond],[data-klant],[data-fac],[data-mkfac],[data-beh],[data-itab],[data-go],[data-pay],[data-unpay],[data-sent],[data-mail],[data-sendmail],[data-delfac],[data-rm],[data-savebeh],[data-delbeh],[data-editklant],[data-saveklant],[data-delklant],[data-newbehklant],[data-facall],[data-edituit],[data-saveuit],[data-deluit],[data-prijs],[data-addprijs],[data-delprijs],[data-editdienst],[data-savedienst]');
+  const t = e.target.closest('[data-act],[data-close],[data-ond],[data-klant],[data-fac],[data-mkfac],[data-beh],[data-itab],[data-go],[data-gebr],[data-savegebr],[data-pay],[data-unpay],[data-sent],[data-mail],[data-sendmail],[data-delfac],[data-rm],[data-savebeh],[data-delbeh],[data-editklant],[data-saveklant],[data-delklant],[data-newbehklant],[data-facall],[data-edituit],[data-saveuit],[data-deluit],[data-prijs],[data-addprijs],[data-delprijs],[data-editdienst],[data-savedienst]');
   if (!t) return;
   if (e.target.closest('input,select,textarea,label')) return;
   const d = t.dataset;
@@ -504,6 +560,8 @@ document.addEventListener('click', run(async (e) => {
   if (d.rm) { draft.splice(+d.rm, 1); if (!draft.length) draft = [line(dDiensten[0].id)]; return drawLines(); }
   if (d.beh) return showBeh(+d.beh);
   if (d.go) { closeDlg(); location.hash = d.go; return; }
+  if (d.gebr) return gebrForm(+d.gebr);
+  if ('savegebr' in d) return saveGebr(d.savegebr ? +d.savegebr : null);
   if (d.itab) { instTab = d.itab; return render(); }
   if (d.savebeh) { await api('PUT', '/behandelingen/' + d.savebeh, { omschrijving: v('ebO'), datum: v('ebD'), duur: num(v('ebU')), prijs: num(v('ebP')) }); closeDlg(); toast('Behandeling opgeslagen'); return render(); }
   if (d.delbeh) { if (t.dataset.zeker !== '1') { t.dataset.zeker = '1'; t.textContent = 'Zeker weten?'; return; } await api('DELETE', '/behandelingen/' + d.delbeh); closeDlg(); toast('Behandeling verwijderd'); return render(); }
@@ -530,6 +588,9 @@ document.addEventListener('click', run(async (e) => {
   switch (d.act) {
     case 'newBeh': return newBeh();
     case 'meer': return meer();
+    case 'newGebr': return gebrForm(null);
+    case 'mijnWw': return mijnWachtwoord();
+    case 'wwOpslaan': try { await wachtwoordOpslaan(); closeDlg(); return toast('Je wachtwoord is gewijzigd'); } catch (err) { $('#wwErr').textContent = err.message; return; }
     case 'addLine': draft.push(line(dDiensten[0].id)); return drawLines();
     case 'saveBeh': return saveBeh(false);
     case 'saveBehFac': return saveBeh(true);
@@ -604,6 +665,7 @@ window.addEventListener('hashchange', () => { filt.q = ''; render(); window.scro
 async function start() {
   try { MERK = (await api('GET', '/merk')).namen; document.title = `${merkNamen().join(' · ')} · ${PRODUCT}`; } catch { /* standaardnaam */ }
   try { META = await api('GET', '/me'); } catch { return; }
+  if (META.ik?.moet_wijzigen) return showWijzig();
   render();
 }
 start();

@@ -23,8 +23,8 @@ after(() => { server.close(); fs.rmSync(dir, { recursive: true, force: true }); 
 
 test('zonder login geen toegang, met fout wachtwoord ook niet', async () => {
   assert.equal((await api('GET', '/api/klanten')).status, 401);
-  assert.equal((await api('POST', '/api/login', { wachtwoord: 'fout' })).status, 401);
-  const r = await api('POST', '/api/login', { wachtwoord: 'geheim' });
+  assert.equal((await api('POST', '/api/login', { gebruikersnaam: 'beheerder', wachtwoord: 'fout' })).status, 401);
+  const r = await api('POST', '/api/login', { gebruikersnaam: 'beheerder', wachtwoord: 'geheim' });
   assert.equal(r.status, 200);
   cookie = r.headers.get('set-cookie').split(';')[0];
   assert.equal((await api('GET', '/api/klanten')).status, 200);
@@ -112,7 +112,7 @@ test('mailinstellingen: wachtwoord nooit terug, nette fout bij onbereikbare serv
   // leeg wachtwoord laat bestaand wachtwoord staan
   assert.equal((await api('PUT', '/api/instellingen', { smtp_pass: '' })).body.smtp_pass_ingesteld, true);
   assert.equal((await api('GET', '/api/me')).body.mail, true);
-  assert.equal((await api('GET', '/api/me')).body.gebruiker, 'Almiralda');
+  assert.equal((await api('GET', '/api/me')).body.gebruiker, 'Beheerder');
   const r = await api('POST', '/api/mail/test', {});
   assert.equal(r.status, 502);
   assert.match(r.body.fout, /Geen verbinding met de mailserver/);
@@ -132,4 +132,38 @@ test('prijzen aanpassen met percentage: voorbeeld slaat niets op, daarna wel', a
   assert.equal(d.prijzen.at(-1).van, '2028-01-01');
   assert.equal(d.prijzen.at(-1).prijs, v.diensten[0].nieuw);
   assert.equal((await api('POST', '/api/diensten/prijzen-procent', { pct: 5, afronding: 0.3, van: '2028-01-01' })).status, 400);
+});
+
+test('gebruikers: aanmaken met initieel wachtwoord, verplicht wijzigen, rollen', async () => {
+  const beheer = cookie;
+  const login = async (gebruikersnaam, wachtwoord) => {
+    const r = await fetch(base + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gebruikersnaam, wachtwoord }) });
+    return { status: r.status, cookie: (r.headers.get('set-cookie') || '').split(';')[0] };
+  };
+  assert.equal((await api('POST', '/api/gebruikers', { naam: 'Almiralda Bijker', gebruikersnaam: 'almiralda', wachtwoord: 'kort' })).status, 400);
+  const g = (await api('POST', '/api/gebruikers', { naam: 'Almiralda Bijker', gebruikersnaam: 'Almiralda', wachtwoord: 'welkom123' })).body;
+  assert.equal(g.gebruikersnaam, 'almiralda'); assert.equal(g.moet_wijzigen, 1); assert.equal(g.wachtwoord, undefined);
+  assert.equal((await api('POST', '/api/gebruikers', { naam: 'X', gebruikersnaam: 'almiralda', wachtwoord: 'welkom123' })).status, 400);
+  // inloggen met initieel wachtwoord: alleen /me en wachtwoord wijzigen
+  const a = await login('almiralda', 'welkom123');
+  assert.equal(a.status, 200);
+  cookie = a.cookie;
+  const me = (await api('GET', '/api/me')).body;
+  assert.equal(me.gebruiker, 'Almiralda'); assert.equal(me.ik.moet_wijzigen, true); assert.equal(me.ik.rol, 'gebruiker');
+  assert.equal((await api('GET', '/api/klanten')).status, 403);
+  assert.equal((await api('POST', '/api/wachtwoord', { huidig: 'fout', nieuw: 'nieuwgeheim1' })).status, 400);
+  assert.equal((await api('POST', '/api/wachtwoord', { huidig: 'welkom123', nieuw: 'nieuwgeheim1' })).status, 200);
+  assert.equal((await api('GET', '/api/klanten')).status, 200);
+  assert.equal((await api('GET', '/api/gebruikers')).status, 403);
+  assert.equal((await login('almiralda', 'welkom123')).status, 401);
+  assert.equal((await login('almiralda', 'nieuwgeheim1')).status, 200);
+  // beheerder: reset, inactief, laatste beheerder blijft
+  cookie = beheer;
+  const lijst = (await api('GET', '/api/gebruikers')).body;
+  const bh = lijst.find((x) => x.gebruikersnaam === 'beheerder');
+  assert.equal((await api('PUT', '/api/gebruikers/' + bh.id, { rol: 'gebruiker' })).status, 400);
+  assert.equal((await api('POST', `/api/gebruikers/${g.id}/wachtwoord`, { wachtwoord: 'opnieuw123' })).status, 200);
+  assert.equal((await login('almiralda', 'nieuwgeheim1')).status, 401);
+  assert.equal((await api('PUT', '/api/gebruikers/' + g.id, { actief: false })).status, 200);
+  assert.equal((await login('almiralda', 'opnieuw123')).status, 401);
 });

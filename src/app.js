@@ -11,6 +11,7 @@ import {
   AFRONDINGEN, prijsMetProcent, dagErvoor,
 } from './rules.js';
 import { factuurPdf } from './pdf.js';
+import { hashWachtwoord, controleerWachtwoord, MIN_LENGTE } from './wachtwoord.js';
 import { backupMiddleware } from './backup.js';
 import { mailConfig, mailIngesteld, verstuurMail, mailFoutTekst, MAILPROVIDERS } from './mail.js';
 
@@ -23,11 +24,16 @@ class Fout extends Error {
 }
 const fout = (status, bericht) => { throw new Fout(status, bericht); };
 
-const hash = (s) => crypto.createHash('sha256').update(String(s)).digest();
+const DUMMY_HASH = hashWachtwoord(crypto.randomBytes(16).toString('hex'));
 
 export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir, env = process.env }) {
-  if (!wachtwoord) throw new Error('ADMIN_PASSWORD is verplicht');
   const db = openDatabase(dataDir);
+  // Eerste start (of overgang van de oude login met één wachtwoord): maak de gebruiker 'beheerder' aan
+  // met ADMIN_PASSWORD. Daarna is ADMIN_PASSWORD niet meer nodig.
+  if (db.prepare('SELECT COUNT(*) AS n FROM gebruikers').get().n === 0) {
+    if (!wachtwoord) throw new Error('ADMIN_PASSWORD is verplicht bij de eerste start');
+    db.prepare("INSERT INTO gebruikers (gebruikersnaam, naam, rol, wachtwoord) VALUES ('beheerder', 'Beheerder', 'beheerder', ?)").run(hashWachtwoord(wachtwoord));
+  }
   const bonDir = path.join(dataDir, 'bonnen');
   fs.mkdirSync(bonDir, { recursive: true });
   const upload = multer({
@@ -63,15 +69,18 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
     const p = pogingen.get(ip) || { n: 0, t: Date.now() };
     if (Date.now() - p.t > 15 * 60 * 1000) { p.n = 0; p.t = Date.now(); }
     if (p.n >= 10) return res.status(429).json({ fout: 'Te veel pogingen. Probeer het over een kwartier opnieuw.' });
-    if (!crypto.timingSafeEqual(hash(req.body?.wachtwoord ?? ''), hash(wachtwoord))) {
+    const g = db.prepare('SELECT * FROM gebruikers WHERE gebruikersnaam = ? AND actief = 1').get(String(req.body?.gebruikersnaam ?? '').trim());
+    // Altijd een hash uitrekenen, ook bij een onbekende naam, zodat de reactietijd niets verraadt
+    const ok = controleerWachtwoord(req.body?.wachtwoord ?? '', g?.wachtwoord || DUMMY_HASH) && g;
+    if (!ok) {
       p.n++; pogingen.set(ip, p);
-      return res.status(401).json({ fout: 'Onjuist wachtwoord' });
+      return res.status(401).json({ fout: 'Gebruikersnaam of wachtwoord klopt niet' });
     }
     pogingen.delete(ip);
     const token = crypto.randomBytes(32).toString('hex');
     const verloopt = new Date(Date.now() + 30 * 864e5).toISOString();
     db.prepare('DELETE FROM sessies WHERE verloopt < ?').run(new Date().toISOString());
-    db.prepare('INSERT INTO sessies (token, verloopt) VALUES (?, ?)').run(token, verloopt);
+    db.prepare('INSERT INTO sessies (token, verloopt, gebruiker_id) VALUES (?, ?, ?)').run(token, verloopt, g.id);
     res.set('Set-Cookie', `${COOKIE}=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${30 * 86400}${cookieSecure ? '; Secure' : ''}`);
     res.json({ ok: true });
   });
@@ -105,8 +114,12 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
   });
   app.use('/api', (req, res, next) => {
     const t = leesCookie(req);
-    const s = t && db.prepare('SELECT verloopt FROM sessies WHERE token = ?').get(t);
+    const s = t && db.prepare(`SELECT s.verloopt, g.id, g.naam, g.gebruikersnaam, g.rol, g.moet_wijzigen FROM sessies s
+      JOIN gebruikers g ON g.id = s.gebruiker_id AND g.actief = 1 WHERE s.token = ?`).get(t);
     if (!s || s.verloopt < new Date().toISOString()) return res.status(401).json({ fout: 'Niet ingelogd' });
+    req.gebruiker = s;
+    // Met een initieel wachtwoord mag je alleen je eigen wachtwoord wijzigen
+    if (s.moet_wijzigen && !['/me', '/wachtwoord', '/logout'].includes(req.path)) return res.status(403).json({ fout: 'Kies eerst een eigen wachtwoord' });
     next();
   });
 
@@ -124,13 +137,61 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
     return Number.isFinite(n) && n >= 0 ? round2(n) : fout(400, `${naam} is geen geldig bedrag`);
   };
 
-  app.get('/api/me', h((_req, res) => res.json({
+  app.get('/api/me', h((req, res) => res.json({
     ok: true, mail: mailIngesteld(mailConfig(inst(), env)), mailproviders: MAILPROVIDERS,
     adressen: String(env.APP_ADRESSEN || '').split(/[\s,]+/).filter((a) => /^https?:\/\/[\w.:\-\[\]]+$/.test(a)), onderdelen: ONDERDELEN, uitgaveOnderdelen: UITGAVE_ONDERDELEN,
     categorieen: CATEGORIEEN, betaalwijzen: BETAALWIJZEN, vandaag: vandaag(),
-    // De gebruiker is de eigenaar uit Instellingen; de app spreekt haar aan met haar voornaam
-    gebruiker: String(inst().eigenaar || '').trim().split(/\s+/)[0] || '',
+    gebruiker: req.gebruiker.naam.split(/\s+/)[0],
+    ik: { id: req.gebruiker.id, naam: req.gebruiker.naam, gebruikersnaam: req.gebruiker.gebruikersnaam, rol: req.gebruiker.rol, moet_wijzigen: !!req.gebruiker.moet_wijzigen },
   })));
+
+  // ---------- Gebruikers ----------
+  const nieuwWachtwoord = (w) => (String(w ?? '').length >= MIN_LENGTE ? String(w) : fout(400, `Het wachtwoord moet minstens ${MIN_LENGTE} tekens hebben`));
+  app.post('/api/wachtwoord', h((req, res) => {
+    const g = db.prepare('SELECT * FROM gebruikers WHERE id = ?').get(req.gebruiker.id);
+    if (!controleerWachtwoord(req.body?.huidig ?? '', g.wachtwoord)) fout(400, 'Je huidige wachtwoord klopt niet');
+    const w = nieuwWachtwoord(req.body?.nieuw);
+    if (controleerWachtwoord(w, g.wachtwoord)) fout(400, 'Kies een ander wachtwoord dan het huidige');
+    db.prepare('UPDATE gebruikers SET wachtwoord = ?, moet_wijzigen = 0 WHERE id = ?').run(hashWachtwoord(w), g.id);
+    // Andere sessies van deze gebruiker vervallen
+    db.prepare('DELETE FROM sessies WHERE gebruiker_id = ? AND token <> ?').run(g.id, leesCookie(req));
+    res.json({ ok: true });
+  }));
+  const alleenBeheerder = (req, _res, next) => (req.gebruiker.rol === 'beheerder' ? next() : next(Object.assign(new Error('Alleen de beheerder kan gebruikers beheren'), { status: 403 })));
+  const gebruikerVelden = 'id, gebruikersnaam, naam, rol, moet_wijzigen, actief, aangemaakt';
+  const actieveBeheerders = () => db.prepare("SELECT COUNT(*) AS n FROM gebruikers WHERE rol = 'beheerder' AND actief = 1").get().n;
+  const gebruikersnaamVeld = (v) => { const n = tekst(v, 60).toLowerCase(); return /^[a-z0-9._@-]{2,60}$/.test(n) ? n : fout(400, 'Gebruikersnaam: minstens 2 tekens, alleen letters, cijfers, punt, streepje of @'); };
+  const rolVeld = (v) => (['beheerder', 'gebruiker'].includes(v) ? v : fout(400, 'Onbekende rol'));
+  app.get('/api/gebruikers', alleenBeheerder, h((_req, res) => res.json(db.prepare(`SELECT ${gebruikerVelden} FROM gebruikers ORDER BY actief DESC, naam`).all())));
+  app.post('/api/gebruikers', alleenBeheerder, h((req, res) => {
+    const b = req.body || {};
+    const naam = tekst(b.naam, 100) || fout(400, 'Naam is verplicht');
+    const gn = gebruikersnaamVeld(b.gebruikersnaam);
+    if (db.prepare('SELECT 1 FROM gebruikers WHERE gebruikersnaam = ?').get(gn)) fout(400, 'Deze gebruikersnaam bestaat al');
+    const r = db.prepare('INSERT INTO gebruikers (gebruikersnaam, naam, rol, wachtwoord, moet_wijzigen) VALUES (?, ?, ?, ?, 1)')
+      .run(gn, naam, rolVeld(b.rol || 'gebruiker'), hashWachtwoord(nieuwWachtwoord(b.wachtwoord)));
+    res.status(201).json(db.prepare(`SELECT ${gebruikerVelden} FROM gebruikers WHERE id = ?`).get(r.lastInsertRowid));
+  }));
+  app.put('/api/gebruikers/:id', alleenBeheerder, h((req, res) => {
+    const g = db.prepare('SELECT * FROM gebruikers WHERE id = ?').get(req.params.id) || fout(404, 'Gebruiker niet gevonden');
+    const b = req.body || {};
+    const naam = b.naam !== undefined ? tekst(b.naam, 100) || fout(400, 'Naam is verplicht') : g.naam;
+    const gn = b.gebruikersnaam !== undefined ? gebruikersnaamVeld(b.gebruikersnaam) : g.gebruikersnaam;
+    if (gn !== g.gebruikersnaam && db.prepare('SELECT 1 FROM gebruikers WHERE gebruikersnaam = ? AND id <> ?').get(gn, g.id)) fout(400, 'Deze gebruikersnaam bestaat al');
+    const rol = b.rol !== undefined ? rolVeld(b.rol) : g.rol;
+    const actief = b.actief !== undefined ? (b.actief ? 1 : 0) : g.actief;
+    if (g.rol === 'beheerder' && g.actief && (rol !== 'beheerder' || !actief) && actieveBeheerders() <= 1) fout(400, 'Er moet minstens één actieve beheerder blijven');
+    db.prepare('UPDATE gebruikers SET naam = ?, gebruikersnaam = ?, rol = ?, actief = ? WHERE id = ?').run(naam, gn, rol, actief, g.id);
+    if (!actief) db.prepare('DELETE FROM sessies WHERE gebruiker_id = ?').run(g.id);
+    res.json(db.prepare(`SELECT ${gebruikerVelden} FROM gebruikers WHERE id = ?`).get(g.id));
+  }));
+  // Beheerder geeft een nieuw initieel wachtwoord; de gebruiker moet het bij de volgende keer inloggen wijzigen
+  app.post('/api/gebruikers/:id/wachtwoord', alleenBeheerder, h((req, res) => {
+    const g = db.prepare('SELECT * FROM gebruikers WHERE id = ?').get(req.params.id) || fout(404, 'Gebruiker niet gevonden');
+    db.prepare('UPDATE gebruikers SET wachtwoord = ?, moet_wijzigen = 1 WHERE id = ?').run(hashWachtwoord(nieuwWachtwoord(req.body?.wachtwoord)), g.id);
+    db.prepare('DELETE FROM sessies WHERE gebruiker_id = ?').run(g.id);
+    res.json({ ok: true });
+  }));
 
   // ---------- Instellingen ----------
   // Het SMTP-wachtwoord gaat nooit terug naar de browser

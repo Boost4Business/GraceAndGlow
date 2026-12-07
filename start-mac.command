@@ -14,7 +14,7 @@ if ! docker info >/dev/null 2>&1; then
 fi
 
 if [ ! -f .env ]; then
-  echo "Eerste keer starten: kies een wachtwoord voor de app."
+  echo "Eerste keer starten: kies een wachtwoord voor de beheerder (gebruikersnaam: beheerder)."
   while true; do
     read -r -s -p "Wachtwoord (minstens 8 tekens): " W1; echo
     read -r -s -p "Nog een keer: " W2; echo

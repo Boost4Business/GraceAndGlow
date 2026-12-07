@@ -16,7 +16,9 @@ De app draait gratis op je eigen Windows-pc of Mac. Je gebruikt hem daarna in de
 
    Windows toont misschien *Windows heeft uw pc beschermd*: kies *Meer info → Toch uitvoeren*. Start het script op de Mac niet? Open dan Terminal, typ `chmod +x ` en sleep het bestand erin, druk op Enter en probeer opnieuw.
 
-   De eerste keer kies je een wachtwoord en duurt het opstarten een paar minuten. Daarna gaat de browser open en log je in.
+   De eerste keer kies je een wachtwoord en duurt het opstarten een paar minuten. Daarna gaat de browser open en log je in met gebruikersnaam **beheerder** en dat wachtwoord.
+
+   Andere gebruikers maak je aan in *Instellingen → Gebruikers*, met een initieel wachtwoord. Zij kiezen bij de eerste keer inloggen een eigen wachtwoord.
 4. Ga in de app naar **Instellingen** en vul je bedrijfsgegevens in, en bij **E-mail versturen** de gegevens van je eigen mailprovider. Stuur jezelf een testmail.
 
 De computer moet aan staan om de app te gebruiken. Je gegevens staan in Docker op deze computer en verdwijnen niet bij een update of herstart.

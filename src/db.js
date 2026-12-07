@@ -75,6 +75,16 @@ CREATE TABLE IF NOT EXISTS sessies (
   token TEXT PRIMARY KEY,
   verloopt TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS gebruikers (
+  id INTEGER PRIMARY KEY,
+  gebruikersnaam TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  naam TEXT NOT NULL,
+  rol TEXT NOT NULL DEFAULT 'gebruiker' CHECK (rol IN ('beheerder', 'gebruiker')),
+  wachtwoord TEXT NOT NULL,
+  moet_wijzigen INTEGER NOT NULL DEFAULT 0,
+  actief INTEGER NOT NULL DEFAULT 1,
+  aangemaakt TEXT NOT NULL DEFAULT (datetime('now'))
+);
 CREATE INDEX IF NOT EXISTS idx_beh_datum ON behandelingen(datum);
 CREATE INDEX IF NOT EXISTS idx_beh_klant ON behandelingen(klant_id);
 CREATE INDEX IF NOT EXISTS idx_uit_datum ON uitgaven(datum);
@@ -128,6 +138,10 @@ export function openDatabase(dataDir) {
   const db = new DatabaseSync(path.join(dataDir, 'grace-and-glow.db'));
   db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
   db.exec(SCHEMA);
+  // Migratie: sessies horen voortaan bij een gebruiker
+  if (!db.prepare('PRAGMA table_info(sessies)').all().some((c) => c.name === 'gebruiker_id')) {
+    db.exec('DELETE FROM sessies; ALTER TABLE sessies ADD COLUMN gebruiker_id INTEGER REFERENCES gebruikers(id) ON DELETE CASCADE');
+  }
 
   const ins = db.prepare('INSERT OR IGNORE INTO instellingen (sleutel, waarde) VALUES (?, ?)');
   for (const [k, v] of Object.entries(STANDAARD_INSTELLINGEN)) ins.run(k, v);
