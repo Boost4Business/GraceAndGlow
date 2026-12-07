@@ -191,7 +191,7 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
     ok: true, mail: mailIngesteld(mailConfig(inst(), env)), mailproviders: MAILPROVIDERS,
     adressen: String(env.APP_ADRESSEN || '').split(/[\s,]+/).filter((a) => /^https?:\/\/[\w.:\-\[\]]+$/.test(a)), onderdelen: ondNamen(), onderdelenActief: onderdelen().filter((o) => o.actief).map((o) => o.naam),
     onderdeelInfo: onderdelen().map((o) => ({ naam: o.naam, kleur: o.kleur, actief: !!o.actief })), uitgaveOnderdelen: uitgOnd(),
-    huiskleur: inst().huiskleur || '#8c1d4f', modules: req.modules, alleModules: MODULES, modulesUit: modulesUit(),
+    huiskleur: inst().huiskleur || '#8c1d4f', btwTarief: actiefTarief(inst()), aangifteperiode: inst().aangifte_periode || 'kwartaal', modules: req.modules, alleModules: MODULES, modulesUit: modulesUit(),
     categorieen: CATEGORIEEN, betaalwijzen: BETAALWIJZEN, vandaag: vandaag(),
     gebruiker: req.gebruiker.naam.split(/\s+/)[0],
     ik: { id: req.gebruiker.id, naam: req.gebruiker.naam, gebruikersnaam: req.gebruiker.gebruikersnaam, rol: req.gebruiker.rol, moet_wijzigen: !!req.gebruiker.moet_wijzigen },
@@ -859,6 +859,12 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
     db.prepare('DELETE FROM uitgaven WHERE id = ?').run(u.id);
     if (u.bon_bestand) fs.rm(path.join(bonDir, u.bon_bestand), { force: true }, () => {});
     res.json({ verwijderd: true });
+  }));
+  // Bon die net is geüpload maar nog niet bij een uitgave hoort (bekijken tijdens controleren)
+  app.get('/api/uitgaven/los/:bestand', h((req, res) => {
+    const f = req.params.bestand;
+    if (!/^[0-9a-f-]{36}\.[a-z0-9]{1,5}$/.test(f) || !fs.existsSync(path.join(bonDir, f))) fout(404, 'Geen bon');
+    res.sendFile(path.join(bonDir, f));
   }));
   app.get('/api/uitgaven/:id/bon', h((req, res) => {
     const u = db.prepare('SELECT * FROM uitgaven WHERE id = ?').get(req.params.id);

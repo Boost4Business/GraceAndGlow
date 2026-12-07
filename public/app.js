@@ -4,10 +4,14 @@ const $ = (s, el = document) => el.querySelector(s);
 const root = $('#root');
 const dlg = $('#dlg');
 
-const NAV = [['dashboard', 'Dashboard'], ['agenda', 'Agenda'], ['behandelingen', 'Behandelingen'], ['klanten', 'Klanten'], ['facturen', 'Facturen'],
-  ['uitgaven', 'Uitgaven'], ['assortiment', 'Assortiment'], ['instellingen', 'Instellingen']];
-const TABS = [['dashboard', 'Overzicht'], ['agenda', 'Agenda'], ['behandelingen', 'Behandelingen'], ['klanten', 'Klanten']];
-const MEER = ['facturen', 'uitgaven', 'assortiment', 'instellingen'];
+const ALLE_NAV = [['dashboard', 'Dashboard'], ['agenda', 'Agenda'], ['behandelingen', 'Behandelingen'], ['klanten', 'Klanten'], ['facturen', 'Facturen'],
+  ['uitgaven', 'Uitgaven'], ['btw', 'Btw-aangifte'], ['assortiment', 'Assortiment'], ['instellingen', 'Instellingen']];
+const KORT = { dashboard: 'Overzicht', btw: 'Btw' };
+// Alleen de modules die voor deze gebruiker aan staan
+const mag = (m) => !META?.modules || META.modules.includes(m);
+const NAVL = () => ALLE_NAV.filter(([h]) => mag(h));
+const TABSL = () => NAVL().slice(0, 4).map(([h, t]) => [h, KORT[h] || t]);
+const MEERL = () => NAVL().slice(4).map(([h]) => h);
 const PRODUCT = 'B4B Praktijk';
 let MERK = [{ naam: PRODUCT, ondertitel: '' }];
 const merkNamen = () => MERK.map((m) => m.naam);
@@ -27,10 +31,21 @@ const vandaag = () => iso(new Date());
 const num = (s) => { const n = parseFloat(String(s).replace(',', '.')); return Number.isFinite(n) ? n : 0; };
 const nl = (n) => Number(n || 0).toLocaleString('nl-NL');
 const dec = (n) => String(n ?? '').replace('.', ',');
-const tag = (o) => `<span class="tag t-${esc(o)}">${esc(o)}</span>`;
+const slug = (o) => String(o ?? '').toLowerCase().normalize('NFD').replace(/[^a-z0-9]+/g, '-');
+const tag = (o) => `<span class="tag t-${slug(o)}">${esc(o)}</span>`;
 const stTag = (s) => `<span class="tag st-${esc(s)}">${s === 'verzonden' ? 'openstaand' : esc(s)}</span>`;
 const behSt = (b) => (b.factuur_id ? stTag(b.factuur_status) : '<span class="tag st-open">open</span>');
-const dot = (o) => `<i class="dot t-${esc(o)}" title="${esc(o)}"></i>`;
+const dot = (o) => `<i class="dot t-${slug(o)}" title="${esc(o)}"></i>`;
+// Huisstijlkleur en kleuren per onderdeel uit Instellingen
+function huisstijl(kleur, onderdelen = []) {
+  let el = document.getElementById('huisstijl');
+  if (!el) { el = document.createElement('style'); el.id = 'huisstijl'; document.head.appendChild(el); }
+  const k = /^#[0-9a-f]{6}$/i.test(kleur || '') ? kleur : '#8c1d4f';
+  const licht = (c) => `light-dark(${c}, color-mix(in srgb, ${c} 55%, white))`;
+  el.textContent = `:root{--berry:${licht(k)};--rail:color-mix(in srgb, ${k} 78%, black);--blush:light-dark(color-mix(in srgb, ${k} 12%, white), color-mix(in srgb, ${k} 30%, #1a1015))}`
+    + onderdelen.map((o) => `.t-${slug(o.naam)}{color:${licht(o.kleur)}}`).join('');
+  document.querySelector('meta[name=theme-color]')?.setAttribute('content', k);
+}
 const opts = (list, sel, labels = {}) => list.map((o) => `<option value="${esc(o)}" ${o === sel ? 'selected' : ''}>${esc(labels[o] ?? o)}</option>`).join('');
 
 function toast(t) {
@@ -70,7 +85,7 @@ const perSel = () => `<select id="fPer" aria-label="Periode">${opts(['jaar', 'kw
 // ---------- login ----------
 function showLogin() {
   if (dlg.open) dlg.close();
-  root.innerHTML = `<div class="login"><form id="loginForm"><div class="merk">${MERK.find((m) => m.logo) ? `<img class="logo" src="${MERK.find((m) => m.logo).logo}.png" alt="">` : ''}${MERK.map((m) => `<h1>${esc(m.naam)}</h1>${m.ondertitel ? `<p>${esc(m.ondertitel)}</p>` : ''}`).join('')}</div>
+  root.innerHTML = `<div class="login"><form id="loginForm"><div class="merk">${MERK.find((m) => m.logo) ? `<img class="logo" src="${MERK.find((m) => m.logo).logo}" alt="">` : ''}${MERK.map((m) => `<h1>${esc(m.naam)}</h1>${m.ondertitel ? `<p>${esc(m.ondertitel)}</p>` : ''}`).join('')}</div>
     <div><label for="gn">Gebruikersnaam</label><input id="gn" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus></div>
     <div><label for="pw">Wachtwoord</label><input id="pw" type="password" autocomplete="current-password" required></div>
     <button class="btn" type="submit">Inloggen</button><div class="err" id="loginErr"></div><p class="product">${PRODUCT}</p></form></div>`;
@@ -107,16 +122,17 @@ function mijnWachtwoord() {
 
 // ---------- shell ----------
 function shell(cur, inner) {
-  const nav = NAV.map(([h, t]) => `<a href="#${h}" class="${h === cur ? 'on' : ''}">${t}</a>`).join('');
-  const tabs = TABS.map(([h, t]) => `<a href="#${h}" class="${h === cur ? 'on' : ''}">${t}</a>`).join('')
-    + `<a href="#" data-act="meer" class="${MEER.includes(cur) ? 'on' : ''}">Meer</a>`;
+  const nav = NAVL().map(([h, t]) => `<a href="#${h}" class="${h === cur ? 'on' : ''}">${t}</a>`).join('');
+  const tabs = TABSL().map(([h, t]) => `<a href="#${h}" class="${h === cur ? 'on' : ''}">${t}</a>`).join('')
+    + `<a href="#" data-act="meer" class="${MEERL().includes(cur) ? 'on' : ''}">Meer</a>`;
+  const lm = MERK.find((m) => m.logo_wit) || MERK.find((m) => m.logo);
   root.innerHTML = `<div class="app"><nav class="rail" aria-label="Hoofdmenu">
-    <div class="brand">${MERK.find((m) => m.logo) ? `<img class="logo" src="${MERK.find((m) => m.logo).logo}-wit.png" alt="">` : '<img src="icon.svg" width="30" height="30" alt="">'}<span>${merkNamen().map(esc).join('<br>')}</span></div>${nav}
+    <div class="brand">${lm ? `<img class="logo${lm.logo_wit ? '' : ' op-wit'}" src="${lm.logo_wit || lm.logo}" alt="">` : '<img src="icon.svg" width="30" height="30" alt="">'}<span>${merkNamen().map(esc).join('<br>')}</span></div>${nav}
     <div class="foot"><a href="#" class="wie" data-act="mijnWw" title="Mijn wachtwoord wijzigen">${esc(META.ik?.naam || META.gebruiker || '')}</a><a href="#" data-act="logout" style="padding:0;color:inherit">Uitloggen</a><div class="product">${PRODUCT}</div></div></nav>
     <main id="main">${inner}</main></div><nav class="tabs" aria-label="Menu">${tabs}</nav>`;
 }
 function meer() {
-  openDlg('Meer', `<div class="meer">${MEER.map((h) => `<a href="#${h}" data-go="${h}">${NAV.find((n) => n[0] === h)[1]}</a>`).join('')}<a href="#" data-act="mijnWw">Mijn wachtwoord wijzigen</a><a href="#" data-act="logout">Uitloggen</a></div>`);
+  openDlg('Meer', `<div class="meer">${MEERL().map((h) => `<a href="#${h}" data-go="${h}">${ALLE_NAV.find((n) => n[0] === h)[1]}</a>`).join('')}<a href="#" data-act="mijnWw">Mijn wachtwoord wijzigen</a><a href="#" data-act="logout">Uitloggen</a></div>`);
 }
 
 // ---------- tabellen ----------
@@ -127,7 +143,7 @@ function behTable(list, { klant = true, actie = true } = {}) {
     ${klant ? `<td class="a nw">${esc(b.klant_naam)}</td>` : ''}
     <td class="${klant ? 'c' : 'a'}">${dot(b.onderdeel)}${esc(b.omschrijving)}<span class="m"> · ${dnl(b.datum)}</span></td>
     <td class="num xh">${nl(b.duur)}</td><td class="num b">${eur(b.prijs)}</td><td class="d">${behSt(b)}</td>
-    ${actie ? `<td class="e">${b.factuur_id ? '' : `<button class="btn sm ghost" data-mkfac="${b.id}">Factureren</button>`}</td>` : ''}</tr>`).join('')}
+    ${actie ? `<td class="e">${b.factuur_id || !mag('facturen') ? '' : `<button class="btn sm ghost" data-mkfac="${b.id}">Factureren</button>`}</td>` : ''}</tr>`).join('')}
   </tbody></table></div>`;
 }
 let behCache = [];
@@ -136,11 +152,12 @@ let behCache = [];
 const VIEWS = {
   async dashboard() {
     const d = await api('GET', '/dashboard?' + qs({ jaar: filt.jaar, onderdeel: filt.onderdeel }));
-    const recent = await api('GET', '/behandelingen?limit=6');
+    const recent = mag('behandelingen') ? await api('GET', '/behandelingen?limit=6') : null;
     behCache = recent;
     const t = d.totaal, mx = Math.max(1, ...d.maanden.map((m) => Math.max(m.omzet, m.kosten)));
     const uur = new Date().getHours(), groet = uur < 12 ? 'Goedemorgen' : uur < 18 ? 'Goedemiddag' : 'Goedenavond';
-    return `<div class="head"><div><h1>${groet}${META.gebruiker ? ' ' + esc(META.gebruiker) : ''}</h1><p>Zo staat ${d.jaar} ervoor.${d.nietGefactureerd ? ` ${d.nietGefactureerd} behandeling(en) nog niet gefactureerd.` : ''}</p></div>
+    const nieuw = META.ik?.rol === 'beheerder' && MERK.length === 1 && MERK[0].naam === PRODUCT;
+    return `${nieuw ? `<div class="card welkom"><h2>Welkom bij ${PRODUCT}</h2><p>Stel eerst je praktijk in: de onderdelen met hun handelsnaam, logo en kleur, en daarna je bedrijfsgegevens en diensten.</p><div class="row-actions"><a class="btn" href="#instellingen" data-itab="praktijk">Praktijk instellen</a></div></div>` : ''}<div class="head"><div><h1>${groet}${META.gebruiker ? ' ' + esc(META.gebruiker) : ''}</h1><p>Zo staat ${d.jaar} ervoor.${d.nietGefactureerd ? ` ${d.nietGefactureerd} behandeling(en) nog niet gefactureerd.` : ''}</p></div>
       <select id="fJaar" aria-label="Jaar" style="width:auto">${opts(d.jaren, d.jaar)}</select></div>
     <div class="kpis">
       <div class="kpi"><span>Omzet excl. btw</span><b>${eur0(t.omzet)}</b></div>
@@ -160,7 +177,7 @@ const VIEWS = {
         <tr><td data-l=""><b>Totaal</b></td><td class="num" data-l="Omzet"><b>${eur0(t.omzet)}</b></td><td class="num" data-l="Winst"><b>${eur0(t.winst)}</b></td><td class="num" data-l="Uren"><b>${nl(t.uren)}</b></td><td class="num" data-l="Netto/uur"><b>${eur(t.netto_per_uur)}</b></td></tr></tbody></table></div>
         <p class="note">Algemene kosten (${eur0(t.algemeen)}) zijn naar rato van omzet over de onderdelen verdeeld.</p></div>
     </div>
-    <div class="card" style="margin-top:16px"><div class="head" style="margin:0 0 8px"><h2>Recente behandelingen</h2><a href="#behandelingen" class="more">Alle behandelingen</a></div>${behTable(recent, { actie: false })}</div>`;
+    ${recent ? `<div class="card" style="margin-top:16px"><div class="head" style="margin:0 0 8px"><h2>Recente behandelingen</h2><a href="#behandelingen" class="more">Alle behandelingen</a></div>${behTable(recent, { actie: false })}</div>` : ''}`;
   },
 
   async agenda() {
@@ -173,13 +190,13 @@ const VIEWS = {
     const vanU = Math.min(AG_VAN, ...L.map((a) => Math.floor(tMin(a.begin) / 60)));
     const totU = Math.max(AG_TOT, ...L.map((a) => Math.ceil(tMin(a.eind) / 60)));
     const titel = `${ma.getDate()} ${ma.getMonth() !== zo.getMonth() ? MAANDEN[ma.getMonth()] + ' ' : ''}– ${zo.getDate()} ${MAANDEN[zo.getMonth()]} ${zo.getFullYear()}`;
-    const blok = (a, lane) => `<button class="afs t-${esc(a.diensten[0]?.onderdeel || '')} st-${a.status}" data-afs="${a.id}" style="top:${(tMin(a.begin) - vanU * 60) * AG_PX / 60}px;height:${Math.max(18, (tMin(a.eind) - tMin(a.begin)) * AG_PX / 60 - 2)}px;left:calc(${lane.i} * 100% / ${lane.n});width:calc(100% / ${lane.n} - 3px)" title="${esc(`${a.begin}–${a.eind} ${a.klant_naam}: ${a.diensten.map((x) => x.naam).join(', ')}`)}">
+    const blok = (a, lane) => `<button class="afs t-${slug(a.diensten[0]?.onderdeel)} st-${a.status}" data-afs="${a.id}" style="top:${(tMin(a.begin) - vanU * 60) * AG_PX / 60}px;height:${Math.max(18, (tMin(a.eind) - tMin(a.begin)) * AG_PX / 60 - 2)}px;left:calc(${lane.i} * 100% / ${lane.n});width:calc(100% / ${lane.n} - 3px)" title="${esc(`${a.begin}–${a.eind} ${a.klant_naam}: ${a.diensten.map((x) => x.naam).join(', ')}`)}">
       <b>${a.begin} ${esc(a.klant_naam)}</b><span>${esc(a.diensten.map((x) => x.naam).join(', '))}</span>${afsIcoon(a)}</button>`;
     const grid = `<div class="wk" style="--uren:${totU - vanU};--px:${AG_PX}px"><div class="wk-k"></div>${dagen.map((d) => `<div class="wk-k${d === vandaag() ? ' nu' : ''}"><span>${DAGKORT[pd(d).getDay()]}</span> <b>${pd(d).getDate()}</b></div>`).join('')}
       <div class="wk-t">${[...Array(totU - vanU)].map((_, i) => `<span>${String(vanU + i).padStart(2, '0')}:00</span>`).join('')}</div>
       ${dagen.map((d) => { const A = L.filter((a) => a.datum === d); const lanes = banen(A); return `<div class="wk-dag${d === vandaag() ? ' nu' : ''}" data-slot="${d}" data-van="${vanU}">${A.map((a) => blok(a, lanes.get(a.id))).join('')}</div>`; }).join('')}</div>`;
     const lijst = `<div class="wl">${dagen.map((d) => { const A = L.filter((a) => a.datum === d); return `<div class="wl-dag${d === vandaag() ? ' nu' : ''}"><div class="wl-k"><b>${DAGLANG[pd(d).getDay()]} ${pd(d).getDate()} ${MAANDEN[pd(d).getMonth()]}</b><button class="btn sm ghost" data-newafs="${d}" aria-label="Afspraak op ${DAGLANG[pd(d).getDay()]} plannen">+</button></div>
-      ${A.length ? A.map((a) => `<button class="wl-a t-${esc(a.diensten[0]?.onderdeel || '')} st-${a.status}" data-afs="${a.id}"><span class="tijd">${a.begin}<br>${a.eind}</span><span><b>${esc(a.klant_naam)}</b><br>${esc(a.diensten.map((x) => x.naam).join(', '))}</span>${afsIcoon(a)}</button>`).join('') : '<p class="leeg">Geen afspraken</p>'}</div>`; }).join('')}</div>`;
+      ${A.length ? A.map((a) => `<button class="wl-a t-${slug(a.diensten[0]?.onderdeel)} st-${a.status}" data-afs="${a.id}"><span class="tijd">${a.begin}<br>${a.eind}</span><span><b>${esc(a.klant_naam)}</b><br>${esc(a.diensten.map((x) => x.naam).join(', '))}</span>${afsIcoon(a)}</button>`).join('') : '<p class="leeg">Geen afspraken</p>'}</div>`; }).join('')}</div>`;
     return `<div class="head"><div><h1>Agenda</h1><p>Week ${weekNr(ma)} · ${titel} · ${actief.length} afspraken${actief.length ? `, ${nl(Math.round(uren * 4) / 4)} uur` : ''}</p></div>
       <div class="row-actions nowrap"><div class="seg" role="group" aria-label="Week"><button data-wk="-1" aria-label="Vorige week">‹<span class="lg"> Vorige</span></button><button data-wk="0" class="${agWeek === maandag(new Date()) ? 'on' : ''}">Deze week</button><button data-wk="1" aria-label="Volgende week"><span class="lg">Volgende </span>›</button></div>
       <button class="btn" data-act="newAfs">+ Nieuwe afspraak</button></div></div>
@@ -220,7 +237,7 @@ const VIEWS = {
   async uitgaven() {
     const L = await api('GET', '/uitgaven?' + qs({ ...periode(), onderdeel: filt.onderdeel }));
     uitCache = L;
-    return `<div class="head"><div><h1>Uitgaven</h1><p>${L.length} uitgaven · ${eur(L.reduce((s, u) => s + u.bedrag, 0))} incl. btw</p></div><button class="btn" data-act="newUit">+ Nieuwe uitgave</button></div>
+    return `<div class="head"><div><h1>Uitgaven</h1><p>${L.length} uitgaven · ${eur(L.reduce((s, u) => s + u.bedrag, 0))} incl. btw</p></div><div class="row-actions nowrap"><label class="btn ghost upl" for="pdfIn">Inkoopfactuur uploaden<input type="file" id="pdfIn" accept="application/pdf,image/*" hidden></label><button class="btn" data-act="newUit">+ Nieuwe uitgave</button></div></div>
       <div class="filters">${ondSel(META.uitgaveOnderdelen)}${perSel()}</div>
       <div class="card">${L.length ? `<div class="scroll"><table class="list"><thead><tr><th>Datum</th><th>Leverancier</th><th>Omschrijving</th><th>Onderdeel</th><th>Categorie</th><th class="num">Bedrag</th><th>Bon</th></tr></thead><tbody>
       ${L.map((u) => `<tr class="click" data-edituit="${u.id}" tabindex="0"><td class="xh nw">${dnl(u.datum)}</td><td class="a">${esc(u.leverancier) || '–'}</td><td class="c">${esc(u.omschrijving)}<span class="m">${u.omschrijving ? ' · ' : ''}${dnl(u.datum)}</span></td><td class="d">${tag(u.onderdeel)}</td><td class="xh">${esc(u.categorie)}</td><td class="num b">${eur(u.bedrag)}</td><td class="xh">${u.bon_bestand ? `<a href="/api/uitgaven/${u.id}/bon" target="_blank" rel="noopener" style="color:var(--berry)">Bon</a>` : ''}</td></tr>`).join('')}
@@ -240,15 +257,59 @@ const VIEWS = {
       }).join('')}`;
   },
 
+  async btw() {
+    const nu = new Date(), P = META.aangifteperiode || 'kwartaal';
+    if (!btwF.per) Object.assign(btwF, { jaar: String(nu.getFullYear()), per: P, nr: String(P === 'maand' ? nu.getMonth() + 1 : Math.floor(nu.getMonth() / 3) + 1) });
+    const j = +btwF.jaar, n = +btwF.nr;
+    const [van, tot] = btwF.per === 'jaar' ? [`${j}-01-01`, `${j}-12-31`]
+      : btwF.per === 'maand' ? [iso(new Date(j, n - 1, 1)), iso(new Date(j, n, 0))] : [iso(new Date(j, (n - 1) * 3, 1)), iso(new Date(j, n * 3, 0))];
+    const r = await api('GET', '/btw?' + qs({ van, tot, stelsel: btwF.stelsel }));
+    btwData = r;
+    const jaren = [...new Set([nu.getFullYear() - 2, nu.getFullYear() - 1, nu.getFullYear(), j])].sort();
+    const nrs = btwF.per === 'maand' ? MAANDEN.map((m, i) => [String(i + 1), m]) : btwF.per === 'kwartaal' ? [1, 2, 3, 4].map((q) => [String(q), `${q}e kwartaal`]) : [];
+    const kies = `<div class="filters"><select id="bwJaar" aria-label="Jaar">${opts(jaren.map(String), btwF.jaar)}</select>
+      <select id="bwPer" aria-label="Periode">${opts(['maand', 'kwartaal', 'jaar'], btwF.per, { maand: 'Per maand', kwartaal: 'Per kwartaal', jaar: 'Per jaar' })}</select>
+      ${nrs.length ? `<select id="bwNr" aria-label="Welke">${nrs.map(([k, l]) => `<option value="${k}" ${k === btwF.nr ? 'selected' : ''}>${l}</option>`).join('')}</select>` : ''}
+      <div class="seg" role="group" aria-label="Stelsel">${['factuur', 'kas'].map((x) => `<button data-stelsel="${x}" class="${r.stelsel === x ? 'on' : ''}">${x === 'factuur' ? 'Factuurstelsel' : 'Kasstelsel'}</button>`).join('')}</div></div>`;
+    const kop = `<div class="head"><div><h1>Btw-aangifte</h1><p>${dnl(van)} t/m ${dnl(tot)} · ${r.stelsel === 'kas' ? 'kasstelsel: omzet telt als de factuur betaald is' : 'factuurstelsel: omzet telt op de factuurdatum'}</p></div></div>`;
+    if (r.kor) {
+      const pct = Math.min(100, Math.round(r.jaaromzet / 200));
+      return `${kop}<div class="card narrow"><h2>Je valt onder de KOR</h2><p>Met de kleineondernemersregeling hoef je geen btw-aangifte te doen en reken je geen btw. Let wel op de omzetgrens van € 20.000 per jaar.</p>
+        <div class="kpis"><div class="kpi"><span>Omzet ${r.jaar} tot nu toe</span><b>${eur0(r.jaaromzet)}</b></div><div class="kpi"><span>Ruimte tot de grens</span><b>${eur0(Math.max(0, 20000 - r.jaaromzet))}</b></div></div>
+        <div class="meter" role="img" aria-label="${pct}% van de omzetgrens"><i style="width:${pct}%"></i></div>
+        <p class="note">Ga je over de grens, dan word je btw-plichtig. Zet dan bij Instellingen → Belasting en facturen de btw-regeling op BTW-plichtig; dit scherm toont daarna de aangifte.</p></div>`;
+    }
+    const rij = (x) => `<tr><td class="nw"><b>${x.code}</b></td><td>${esc(x.naam)}</td>
+      <td class="num">${HAND.includes(x.code) ? `<input class="hand" data-hand="${x.code}" inputmode="numeric" value="${btwHand[x.code] || ''}" placeholder="0" aria-label="Omzet ${x.code}">` : eur0(x.omzet)}</td>
+      <td class="num">${x.metBtw ? (HAND.includes(x.code) ? `<input class="hand" data-hand="${x.code}b" inputmode="numeric" value="${btwHand[x.code + 'b'] || ''}" placeholder="0" aria-label="Btw ${x.code}">` : eur0(x.btw)) : ''}</td></tr>`;
+    const groep = (t, codes) => `<tr class="grp"><td colspan="4">${t}</td></tr>${r.rubrieken.filter((x) => codes.includes(x.code[0])).map(rij).join('')}`;
+    const O = r.specificatie.omzet, U = r.specificatie.uitgaven;
+    return `${kop}${kies}
+      <div class="card"><div class="scroll"><table class="aangifte"><thead><tr><th>Rubriek</th><th></th><th class="num">Omzet</th><th class="num">Omzetbelasting</th></tr></thead><tbody>
+      ${groep('1. Prestaties binnenland', ['1'])}${groep('2. Verleggingsregelingen binnenland', ['2'])}${groep('3. Prestaties naar of in het buitenland', ['3'])}${groep('4. Prestaties vanuit het buitenland aan u verricht', ['4'])}
+      <tr class="grp"><td colspan="4">5. Voorbelasting en totaal</td></tr>
+      <tr><td><b>5a</b></td><td>Verschuldigde omzetbelasting (rubrieken 1 t/m 4)</td><td></td><td class="num" id="v5a"></td></tr>
+      <tr><td><b>5b</b></td><td>Voorbelasting</td><td></td><td class="num">${eur0(r['5b'])}</td></tr>
+      <tr class="tot"><td><b>5g</b></td><td id="t5g">Totaal</td><td></td><td class="num" id="v5g"></td></tr></tbody></table></div>
+      <p class="note">Bedragen in hele euro's, afgerond in jouw voordeel: omzet en btw naar beneden, voorbelasting naar boven. Rubrieken met een invulveld kent de app niet; vul ze zelf in als ze voor jou gelden. Bij de Belastingdienst neem je de getallen 1 op 1 over.</p></div>
+      <details class="card spec"><summary><b>Specificatie</b> · ${O.length} omzetregels, ${U.length} uitgaven</summary>
+        <h3 class="sec">Omzet</h3>${O.length ? `<div class="scroll"><table class="list"><thead><tr><th>Datum</th><th>Factuur</th><th>Klant</th><th>Omschrijving</th><th class="num">Excl. btw</th><th class="num">Btw</th></tr></thead><tbody>
+        ${O.map((b) => `<tr><td class="nw">${dnl(r.stelsel === 'kas' && b.betaald_op ? b.betaald_op : b.factuur_datum || b.datum)}</td><td class="nw">${esc(b.factuur_nummer || 'direct afgerekend')}</td><td>${esc(b.klant)}</td><td>${esc(b.omschrijving)}</td><td class="num">${eur(b.prijs - b.btw)}</td><td class="num">${eur(b.btw)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="note">Geen omzet in deze periode.</p>'}
+        <h3 class="sec">Uitgaven (voorbelasting)</h3>${U.length ? `<div class="scroll"><table class="list"><thead><tr><th>Datum</th><th>Leverancier</th><th>Factuur</th><th class="num">Incl. btw</th><th class="num">Btw</th></tr></thead><tbody>
+        ${U.map((u) => `<tr><td class="nw">${dnl(u.datum)}</td><td>${esc(u.leverancier)}</td><td>${esc(u.factuurnummer || '')}</td><td class="num">${eur(u.bedrag)}</td><td class="num">${eur(u.btw)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="note">Geen uitgaven in deze periode.</p>'}
+      </details>`;
+  },
+
   async instellingen() {
     const s = await api('GET', '/instellingen');
     const f = (k, l, extra = '') => `<div><label for="s_${k}">${l}</label><input id="s_${k}" data-inst="${k}" value="${esc(s[k])}" ${extra}></div>`;
-    const T = [['bedrijf', 'Bedrijf'], ['belasting', 'Belasting en facturen'], ['mail', 'E-mail'], ['apparaten', 'Apparaten en export'], ...(META.ik?.rol === 'beheerder' ? [['gebruikers', 'Gebruikers']] : [])];
+    const beh = META.ik?.rol === 'beheerder';
+    const T = [...(beh ? [['praktijk', 'Praktijk']] : []), ['bedrijf', 'Bedrijf'], ['belasting', 'Belasting en facturen'], ['mail', 'E-mail'], ['apparaten', 'Apparaten en export'], ...(beh ? [['gebruikers', 'Gebruikers']] : [])];
+    if (!T.some(([k]) => k === instTab)) instTab = T[0][0];
     const opslaan = '<div class="row-actions" style="margin-top:16px"><button class="btn" data-act="saveInst">Opslaan</button></div>';
     let body = '';
-    if (instTab === 'bedrijf') body = `<div class="card"><h2>Handelsnamen</h2><p class="note" style="margin-top:0">Deze namen staan op facturen, in mails en in de app.</p><div class="form">
-      ${META.onderdelen.map((o) => f('naam_' + o.toLowerCase(), 'Handelsnaam ' + o) + f('ondertitel_' + o.toLowerCase(), 'Ondertitel ' + o)).join('')}</div>
-      <h2 style="margin-top:22px">Gegevens</h2><div class="form">
+    if (instTab === 'praktijk') body = await praktijkKaart(s);
+    else if (instTab === 'bedrijf') body = `<div class="card"><h2>Gegevens</h2><p class="note" style="margin-top:0">Deze gegevens staan op facturen en in mails. Handelsnamen en logo's stel je in per onderdeel${beh ? ', bij Praktijk' : ''}.</p><div class="form">
       ${f('eigenaar', 'Naam eigenaar')}${f('adres', 'Straat en huisnummer')}${f('postcode_plaats', 'Postcode en plaats')}${f('email', 'E-mail', 'type="email"')}
       ${f('telefoon', 'Telefoon')}${f('iban', 'Bankrekening (IBAN)')}${f('kvk', 'KvK-nummer')}${f('btw_nummer', 'Btw-nummer')}</div>${opslaan}</div>`;
     else if (instTab === 'belasting') body = `<div class="card narrow"><div class="form">
@@ -256,6 +317,8 @@ const VIEWS = {
       <div><label for="s_btw_tarief">Btw-tarief</label><select id="s_btw_tarief" data-inst="btw_tarief">${opts(['0.21', '0.09'], String(Number(s.btw_tarief)), { 0.21: '21%', 0.09: '9%' })}</select></div>
       <div><label for="s_reserve_pct">Belastingreserve</label><select id="s_reserve_pct" data-inst="reserve_pct">${opts(['0.2', '0.25', '0.3', '0.35', '0.4', '0.45'], String(Number(s.reserve_pct)), { 0.2: '20% van winst', 0.25: '25% van winst', 0.3: '30% van winst', 0.35: '35% van winst', 0.4: '40% van winst', 0.45: '45% van winst' })}</select></div>
       ${f('betaaltermijn_dagen', 'Betaaltermijn (dagen)', 'inputmode="numeric"')}
+      <div><label for="s_btw_stelsel">Stelsel voor de btw-aangifte</label><select id="s_btw_stelsel" data-inst="btw_stelsel">${opts(['factuur', 'kas'], s.btw_stelsel, { factuur: 'Factuurstelsel', kas: 'Kasstelsel' })}</select></div>
+      <div><label for="s_aangifte_periode">Aangifte doen per</label><select id="s_aangifte_periode" data-inst="aangifte_periode">${opts(['maand', 'kwartaal', 'jaar'], s.aangifte_periode, { maand: 'Maand', kwartaal: 'Kwartaal', jaar: 'Jaar' })}</select></div>
     </div><p class="note">Een wijziging van de btw-regeling geldt voor nieuwe behandelingen en uitgaven. Wat al is vastgelegd verandert niet.</p>${opslaan}</div>`;
     else if (instTab === 'mail') body = `<div class="narrow">${mailKaart(s)}</div>`;
     else if (instTab === 'gebruikers') body = await gebruikersKaart();
@@ -266,7 +329,49 @@ const VIEWS = {
       ${body}`;
   },
 };
-let instTab = 'bedrijf', gebrCache = [];
+let instTab = 'praktijk', gebrCache = [], ondCache = [];
+let btwF = {}, btwHand = {}, btwData = null;
+const HAND = ['1d', '2a', '3a', '3b', '3c', '4a', '4b'];
+// 5a en 5g opnieuw optellen met wat er met de hand is ingevuld
+function btwTotalen() {
+  const r = btwData; if (!r || r.kor || !$('#v5a')) return;
+  const a = r.rubrieken.reduce((s, x) => s + (HAND.includes(x.code) ? Math.floor(btwHand[x.code + 'b'] || 0) : x.btw), 0);
+  const g = a - r['5b'];
+  $('#v5a').textContent = eur0(a);
+  $('#v5g').textContent = eur0(Math.abs(g));
+  $('#t5g').textContent = g >= 0 ? 'Totaal te betalen' : 'Totaal terug te vragen';
+}
+async function herlaadMerk() {
+  const m = await api('GET', '/merk'); MERK = m.namen;
+  META = await api('GET', '/me'); huisstijl(META.huiskleur, META.onderdeelInfo);
+  document.title = `${merkNamen().join(' · ')} · ${PRODUCT}`;
+}
+async function praktijkKaart(s) {
+  ondCache = await api('GET', '/onderdelen');
+  const uit = META.modulesUit || [];
+  return `<div class="card" style="margin-bottom:16px"><div class="head" style="margin:0 0 8px"><div><h2>Onderdelen</h2><p class="note" style="margin:4px 0 0">De onderdelen van je praktijk, elk met een eigen handelsnaam, logo en kleur. De handelsnaam staat op facturen, in mails en in de app.</p></div><button class="btn" data-act="newOnd">+ Nieuw onderdeel</button></div>
+    <div class="ondl">${ondCache.map((o) => `<button class="ond${o.actief ? '' : ' off'}" data-ondedit="${o.id}" style="--k:${esc(o.kleur)}">
+      ${o.logo ? `<img src="${esc(o.logo)}" alt="">` : `<i class="sw"></i>`}<span><b>${esc(o.naam)}</b>${o.actief ? '' : ' <span class="note">(uit)</span>'}<br><span class="note">${esc(o.handelsnaam || 'nog geen handelsnaam')}${o.ondertitel ? ' · ' + esc(o.ondertitel) : ''}</span></span></button>`).join('')}</div></div>
+    <div class="grid2"><div class="card"><h2>Huisstijl van de app</h2><div class="form"><div><label for="s_huiskleur">Hoofdkleur (menubalk en knoppen)</label><input type="color" id="s_huiskleur" data-inst="huiskleur" value="${esc(s.huiskleur || '#8c1d4f')}"></div></div>
+      <div class="row-actions" style="margin-top:16px"><button class="btn" data-act="saveInst">Opslaan</button></div></div>
+    <div class="card"><h2>Modules</h2><p class="note" style="margin-top:0">Zet uit wat deze praktijk niet gebruikt. Per medewerker regel je het verder bij Gebruikers.</p>
+      <div class="mods">${META.alleModules.filter(([m]) => m !== 'instellingen').map(([m, l]) => `<label class="chk"><input type="checkbox" data-modpr="${m}" ${uit.includes(m) ? '' : 'checked'}> ${esc(l)}</label>`).join('')}</div>
+      <div class="row-actions" style="margin-top:16px"><button class="btn" data-act="saveModPr">Opslaan</button></div></div></div>`;
+}
+function ondForm(id) {
+  const o = id ? ondCache.find((x) => x.id === id) : { naam: '', handelsnaam: '', ondertitel: '', kleur: '#1f7a72', actief: true };
+  openDlg(id ? `Onderdeel ${esc(o.naam)}` : 'Nieuw onderdeel', `<div class="form">
+    <div><label for="oN">Naam van het onderdeel</label><input id="oN" value="${esc(o.naam)}" placeholder="bijv. Nagelstyling"></div>
+    <div><label for="oK">Kleur</label><input type="color" id="oK" value="${esc(o.kleur)}"></div>
+    <div><label for="oH">Handelsnaam</label><input id="oH" value="${esc(o.handelsnaam)}" placeholder="naam op facturen en in mails"></div>
+    <div><label for="oT">Ondertitel</label><input id="oT" value="${esc(o.ondertitel)}" placeholder="optioneel"></div>
+    ${id ? `<div class="full"><label class="chk"><input type="checkbox" id="oA" ${o.actief ? 'checked' : ''}> Actief (te kiezen bij diensten en uitgaven)</label></div>
+    <div><label for="oLogo">Logo (PNG of JPG)</label>${o.logo ? `<div class="logovb"><img src="${esc(o.logo)}" alt=""><button class="btn sm ghost" data-dellogo="${o.id}">Weghalen</button></div>` : ''}<input type="file" id="oLogo" data-ond="${o.id}" accept="image/png,image/jpeg"></div>
+    <div><label for="oLogoWit">Witte versie voor de menubalk (optioneel)</label>${o.logo_wit ? `<div class="logovb donker"><img src="${esc(o.logo_wit)}" alt=""><button class="btn sm ghost" data-dellogo="${o.id}" data-wit="1">Weghalen</button></div>` : ''}<input type="file" id="oLogoWit" data-ond="${o.id}" accept="image/png,image/jpeg"></div>` : ''}</div>
+    ${id && o.gebruikt ? `<p class="note">Dit onderdeel is ${o.gebruikt} keer gebruikt. Hernoemen past alles mee aan; weghalen kan niet, wel uitzetten.</p>` : ''}
+    ${id ? '' : '<p class="note">Na het opslaan kun je een logo toevoegen.</p>'}`,
+  `${id && !o.gebruikt ? `<button class="btn ghost danger" data-delond="${o.id}">Verwijderen</button>` : ''}<button class="btn ghost" data-close>Annuleren</button><button class="btn" data-saveond="${id || ''}">Opslaan</button>`);
+}
 const importKaart = () => `<div class="card" style="margin-bottom:16px"><h2>Importeren uit Excel</h2>
   <p class="note" style="margin-top:0">Lees het spreadsheet in (tabbladen Klanten, Behandelingen, Uitgaven, Assortiment en Instellingen). Je ziet eerst wat er wordt ingelezen. Bij bevestigen worden klanten, behandelingen, facturen, uitgaven, het assortiment en de agenda <b>overschreven</b>; vlak daarvoor maakt de app een back-up. Gebruikers en mailinstellingen blijven staan.</p>
   <div class="row-actions"><input type="file" id="impBestand" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" style="max-width:380px"><button class="btn ghost" data-act="impVoorbeeld">Bekijk wat er wordt ingelezen</button></div></div>`;
@@ -279,10 +384,10 @@ async function importStuur(bevestig) {
 }
 async function importVoorbeeld() {
   const r = await importStuur(false);
-  const I = r.instellingen, L = { naam_nagelstyling: 'Handelsnaam Nagelstyling', naam_kleuradvies: 'Handelsnaam Kleuradvies', naam_coaching: 'Handelsnaam Coaching', eigenaar: 'Eigenaar', adres: 'Adres', postcode_plaats: 'Postcode en plaats', email: 'E-mail', telefoon: 'Telefoon', iban: 'IBAN', kvk: 'KvK', btw_nummer: 'Btw-nummer', btw_regeling: 'Btw-regeling' };
+  const I = r.instellingen, L = { eigenaar: 'Eigenaar', adres: 'Adres', postcode_plaats: 'Postcode en plaats', email: 'E-mail', telefoon: 'Telefoon', iban: 'IBAN', kvk: 'KvK', btw_nummer: 'Btw-nummer', btw_regeling: 'Btw-regeling' };
   openDlg('Importeren uit Excel', `<div class="kpis"><div class="kpi"><span>Klanten</span><b>${r.klanten}</b></div><div class="kpi"><span>Behandelingen</span><b>${r.behandelingen}</b></div><div class="kpi"><span>Uitgaven</span><b>${r.uitgaven}</b></div><div class="kpi"><span>Diensten</span><b>${r.diensten}</b></div></div>
     <p>Omzet ${eur(r.omzet)} incl. btw · uitgaven ${eur(r.kosten)} incl. btw. Prijzen in het assortiment gelden vanaf ${dnl(r.prijzen_vanaf)}. Ingelezen behandelingen hebben nog geen factuur.</p>
-    <h3 class="sec">Bedrijfsgegevens</h3><dl class="info">${Object.entries(L).filter(([k]) => I[k] != null).map(([k, l]) => `<dt>${l}</dt><dd>${esc(I[k])}${I[k.replace('naam_', 'ondertitel_')] && k.startsWith('naam_') ? ' – ' + esc(I[k.replace('naam_', 'ondertitel_')]) : ''}</dd>`).join('')}</dl>
+    <h3 class="sec">Bedrijfsgegevens</h3><dl class="info">${Object.entries(r.handelsnamen || {}).map(([o, h]) => `<dt>Handelsnaam ${esc(o)}</dt><dd>${esc(h.handelsnaam)}${h.ondertitel ? ' – ' + esc(h.ondertitel) : ''}</dd>`).join('')}${Object.entries(L).filter(([k]) => I[k] != null).map(([k, l]) => `<dt>${l}</dt><dd>${esc(I[k])}</dd>`).join('')}</dl>
     ${r.waarschuwingen.length ? `<h3 class="sec">Let op</h3><ul class="note" style="margin:0;padding-left:18px">${r.waarschuwingen.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}
     <p class="err" style="margin-top:14px">Dit vervangt wat nu in de app staat: ${r.nu.klanten} klanten, ${r.nu.behandelingen} behandelingen, ${r.nu.facturen} facturen en ${r.nu.uitgaven} uitgaven. Er wordt eerst een back-up gemaakt.</p>`,
   '<button class="btn ghost" data-close>Annuleren</button><button class="btn ghost danger" data-act="impBevestig">Overschrijven</button>');
@@ -290,8 +395,8 @@ async function importVoorbeeld() {
 async function gebruikersKaart() {
   gebrCache = await api('GET', '/gebruikers');
   return `<div class="card"><div class="head" style="margin:0 0 8px"><div><h2>Gebruikers</h2><p class="note" style="margin:4px 0 0">Iedere gebruiker logt in met een eigen gebruikersnaam en wachtwoord. Een nieuwe gebruiker kiest bij de eerste keer inloggen een eigen wachtwoord.</p></div><button class="btn" data-act="newGebr">+ Nieuwe gebruiker</button></div>
-    <div class="scroll"><table class="list"><thead><tr><th>Naam</th><th>Gebruikersnaam</th><th>Rol</th><th>Status</th></tr></thead><tbody>
-    ${gebrCache.map((g) => `<tr class="click${g.actief ? '' : ' off'}" data-gebr="${g.id}" tabindex="0"><td class="a">${esc(g.naam)}${g.id === META.ik.id ? ' <span class="note">(jij)</span>' : ''}</td><td class="c">${esc(g.gebruikersnaam)}</td><td class="b">${g.rol}</td>
+    <div class="scroll"><table class="list"><thead><tr><th>Naam</th><th>Gebruikersnaam</th><th>Rol</th><th>Modules</th><th>Status</th></tr></thead><tbody>
+    ${gebrCache.map((g) => `<tr class="click${g.actief ? '' : ' off'}" data-gebr="${g.id}" tabindex="0"><td class="a">${esc(g.naam)}${g.id === META.ik.id ? ' <span class="note">(jij)</span>' : ''}</td><td class="c">${esc(g.gebruikersnaam)}</td><td class="b">${g.rol}</td><td class="xh note">${g.rol === 'beheerder' || g.modules == null ? 'alle' : JSON.parse(g.modules).map((m) => META.alleModules.find((x) => x[0] === m)?.[1]).filter(Boolean).join(', ') || 'geen'}</td>
       <td class="d"><span class="tag ${g.actief ? (g.moet_wijzigen ? 'st-verzonden' : 'st-betaald') : 'st-concept'}">${!g.actief ? 'inactief' : g.moet_wijzigen ? 'nog niet ingelogd' : 'actief'}</span></td></tr>`).join('')}</tbody></table></div></div>`;
 }
 function gebrForm(id) {
@@ -302,11 +407,14 @@ function gebrForm(id) {
     <div><label for="gR">Rol</label><select id="gR">${opts(['gebruiker', 'beheerder'], g.rol, { gebruiker: 'Gebruiker', beheerder: 'Beheerder (ook gebruikers beheren)' })}</select></div>
     <div><label for="gW">${id ? 'Nieuw initieel wachtwoord' : 'Initieel wachtwoord'}</label><input id="gW" autocomplete="off" placeholder="${id ? 'leeg laten = niet wijzigen' : 'minstens 8 tekens'}"></div>
     ${id ? `<div class="full"><label class="chk"><input type="checkbox" id="gA" ${g.actief ? 'checked' : ''}> Actief (kan inloggen)</label></div>` : ''}</div>
+    <h3 class="sec">Modules</h3><p class="note" style="margin-top:0" id="gModNote">${g.rol === 'beheerder' ? 'Een beheerder kan altijd alles.' : 'Kies wat deze medewerker mag gebruiken.'}</p>
+    <div class="mods" id="gMods">${META.alleModules.map(([m, l]) => `<label class="chk"><input type="checkbox" data-gmod="${m}" ${g.modules == null || JSON.parse(g.modules).includes(m) ? 'checked' : ''} ${g.rol === 'beheerder' ? 'disabled' : ''}> ${esc(l)}</label>`).join('')}</div>
     <p class="note">Geef het initiële wachtwoord door aan de gebruiker. Bij de eerste keer inloggen kiest zij of hij een eigen wachtwoord.</p>`,
   `<button class="btn ghost" data-close>Annuleren</button><button class="btn" data-savegebr="${id || ''}">Opslaan</button>`);
 }
 async function saveGebr(id) {
-  const body = { naam: v('gN'), gebruikersnaam: v('gG'), rol: v('gR') };
+  const gekozen = [...document.querySelectorAll('[data-gmod]')].filter((c) => c.checked).map((c) => c.dataset.gmod);
+  const body = { naam: v('gN'), gebruikersnaam: v('gG'), rol: v('gR'), modules: gekozen.length === META.alleModules.length ? null : gekozen };
   const w = $('#gW').value;
   if (id) {
     await api('PUT', '/gebruikers/' + id, { ...body, actief: $('#gA').checked });
@@ -365,10 +473,11 @@ async function saveMail() {
 let cur = 'dashboard';
 async function render() {
   const h = location.hash.slice(1);
-  cur = VIEWS[h] ? h : 'dashboard';
+  cur = VIEWS[h] && mag(h) ? h : (NAVL()[0]?.[0] || 'instellingen');
   try {
     const html = await VIEWS[cur]();
     shell(cur, html);
+    if (cur === 'btw') btwTotalen();
   } catch (e) {
     if (e.message !== 'Niet ingelogd') shell(cur, `<div class="empty">${esc(e.message)}</div>`);
   }
@@ -394,12 +503,13 @@ async function newBeh(klantId) {
     <div><label for="nbKl">Klant</label><select id="nbKl"><option value="">Kies een klant…</option>${dKlanten.map((k) => `<option value="${k.id}" ${k.id == klantId ? 'selected' : ''}>${esc(k.voornaam + ' ' + k.achternaam)} (${k.nummer})</option>`).join('')}</select>
     <a href="#" data-act="quickKlant" style="color:var(--berry);font-size:14px">+ nieuwe klant</a></div></div>
     <h3 style="margin:18px 0 8px;font-size:16px">Diensten</h3><div id="lines"></div><button class="btn sm ghost" data-act="addLine" style="margin-top:8px">+ Dienst toevoegen</button><p class="note" id="nbTot"></p>`,
-  `<button class="btn ghost" data-close>Annuleren</button><button class="btn ghost" data-act="saveBeh">Opslaan</button><button class="btn" data-act="saveBehFac">Opslaan en factureren</button>`);
+  mag('facturen') ? `<button class="btn ghost" data-close>Annuleren</button><button class="btn ghost" data-act="saveBeh">Opslaan</button><button class="btn" data-act="saveBehFac">Opslaan en factureren</button>`
+    : `<button class="btn ghost" data-close>Annuleren</button><button class="btn" data-act="saveBeh">Opslaan</button>`);
   drawLines();
 }
 function line(id) { const d = dDiensten.find((x) => x.id === id); return { dienst_id: id, duur: d.duur, prijs: dprijzen[id] ?? 0 }; }
 function drawLines() {
-  $('#lines').innerHTML = draft.map((l, i) => `<div class="lrow"><div class="ld"><label for="ld${i}">Dienst</label><select id="ld${i}" data-ld="${i}">${META.onderdelen.map((o) => `<optgroup label="${o}">${dDiensten.filter((a) => a.onderdeel === o).map((a) => `<option value="${a.id}" ${a.id === l.dienst_id ? 'selected' : ''}>${esc(a.naam)}</option>`).join('')}</optgroup>`).join('')}</select></div>
+  $('#lines').innerHTML = draft.map((l, i) => `<div class="lrow"><div class="ld"><label for="ld${i}">Dienst</label><select id="ld${i}" data-ld="${i}">${META.onderdelen.filter((o) => dDiensten.some((a) => a.onderdeel === o)).map((o) => `<optgroup label="${esc(o)}">${dDiensten.filter((a) => a.onderdeel === o).map((a) => `<option value="${a.id}" ${a.id === l.dienst_id ? 'selected' : ''}>${esc(a.naam)}</option>`).join('')}</optgroup>`).join('')}</select></div>
     <div><label for="lu${i}">Uren</label><input id="lu${i}" data-lu="${i}" value="${dec(l.duur)}" inputmode="decimal"></div><div><label for="lp${i}">Prijs incl. btw</label><input id="lp${i}" data-lp="${i}" value="${Number(l.prijs).toFixed(2).replace('.', ',')}" inputmode="decimal"></div>
     <button class="x" data-rm="${i}" aria-label="Dienst verwijderen">×</button></div>`).join('');
   $('#nbTot').innerHTML = `Totaal <b>${eur(draft.reduce((s, l) => s + l.prijs, 0))}</b> · ${nl(draft.reduce((s, l) => s + l.duur, 0))} uur. De prijs is die van de behandeldatum; prijs en uren zijn aan te passen.`;
@@ -430,7 +540,7 @@ function showBeh(id) {
     <div><label for="ebU">Uren</label><input id="ebU" value="${dec(b.duur)}" inputmode="decimal"></div>
     <div><label for="ebP">Prijs incl. btw</label><input id="ebP" value="${Number(b.prijs).toFixed(2).replace('.', ',')}" inputmode="decimal"></div></div>
     <p class="note">Het btw-tarief blijft zoals het was bij het vastleggen.</p>`,
-  `<button class="btn ghost danger" data-delbeh="${id}">Verwijderen</button>${b.factuur_id ? '' : `<button class="btn ghost" data-mkfac="${b.id}">Factureren</button>`}<button class="btn" data-savebeh="${id}">Opslaan</button>`);
+  `<button class="btn ghost danger" data-delbeh="${id}">Verwijderen</button>${b.factuur_id || !mag('facturen') ? '' : `<button class="btn ghost" data-mkfac="${b.id}">Factureren</button>`}<button class="btn" data-savebeh="${id}">Opslaan</button>`);
 }
 
 // ---------- agenda ----------
@@ -486,7 +596,7 @@ function tekenAfsForm() {
     <div class="full"><label for="afK">Klant</label><select id="afK"><option value="">Kies een klant…</option>${dKlanten.map((k) => `<option value="${k.id}" ${k.id === +afs.klant_id ? 'selected' : ''}>${esc(k.voornaam + ' ' + k.achternaam)} (${k.nummer})</option>`).join('')}</select>
       <a href="#" data-act="afsKlant" style="color:var(--berry);font-size:14px">+ nieuwe klant</a></div></div>
     <h3 style="margin:18px 0 8px;font-size:16px">Diensten</h3>
-    <div id="afL">${afs.diensten.map((id, i) => `<div class="arow"><select id="afS${i}" data-afd="${i}" aria-label="Dienst ${i + 1}">${META.onderdelen.map((o) => `<optgroup label="${o}">${kies(id).filter((a) => a.onderdeel === o).map((a) => `<option value="${a.id}" ${a.id === +id ? 'selected' : ''}>${esc(a.naam)} (${nl(a.duur)} uur)</option>`).join('')}</optgroup>`).join('')}</select>
+    <div id="afL">${afs.diensten.map((id, i) => `<div class="arow"><select id="afS${i}" data-afd="${i}" aria-label="Dienst ${i + 1}">${META.onderdelen.filter((o) => kies(id).some((a) => a.onderdeel === o)).map((o) => `<optgroup label="${esc(o)}">${kies(id).filter((a) => a.onderdeel === o).map((a) => `<option value="${a.id}" ${a.id === +id ? 'selected' : ''}>${esc(a.naam)} (${nl(a.duur)} uur)</option>`).join('')}</optgroup>`).join('')}</select>
       <button class="x" data-afrm="${i}" aria-label="Dienst verwijderen">×</button></div>`).join('')}</div>
     <button class="btn sm ghost" data-act="afsAdd" style="margin-top:4px">+ Dienst toevoegen</button>
     <div class="form" style="margin-top:14px"><div class="full"><label for="afO">Opmerking (alleen voor jezelf)</label><textarea id="afO" rows="2">${esc(afs.opmerking)}</textarea></div>
@@ -550,7 +660,7 @@ async function afsRond(id) {
   openDlg('Afspraak afronden', `<p class="sub"><b>${esc(a.klant_naam)}</b> · ${datumLang(a.datum)} · ${a.begin} uur</p>
     <p class="note" style="margin-top:0">Dit wordt vastgelegd als behandeling(en) tegen de prijs van ${dnl(a.datum)}. Pas aan wat anders ging dan gepland.</p>
     <div id="lines"></div><button class="btn sm ghost" data-act="addLine" style="margin-top:8px">+ Dienst toevoegen</button><p class="note" id="nbTot"></p>`,
-  `<button class="btn ghost" data-afsview="${a.id}">Terug</button><button class="btn ghost" data-afsklaar="${a.id}">Afronden</button><button class="btn" data-afsklaar="${a.id}" data-metfac="1">Afronden en factureren</button>`);
+  `<button class="btn ghost" data-afsview="${a.id}">Terug</button>${mag('facturen') ? `<button class="btn ghost" data-afsklaar="${a.id}">Afronden</button><button class="btn" data-afsklaar="${a.id}" data-metfac="1">Afronden en factureren</button>` : `<button class="btn" data-afsklaar="${a.id}">Afronden</button>`}`);
   drawLines();
 }
 
@@ -576,19 +686,19 @@ async function mailFac(id) {
 
 // Klant
 async function showKlant(id) {
-  const [k, B, F, A] = await Promise.all([api('GET', '/klanten/' + id), api('GET', '/behandelingen?klant=' + id), api('GET', '/facturen?klant=' + id),
-    api('GET', `/afspraken?klant=${id}&van=${vandaag()}&tot=2999-12-31`)]);
+  const [k, B, F, A] = await Promise.all([api('GET', '/klanten/' + id), mag('behandelingen') || mag('klanten') ? api('GET', '/behandelingen?klant=' + id) : [],
+    mag('facturen') ? api('GET', '/facturen?klant=' + id) : null, mag('agenda') ? api('GET', `/afspraken?klant=${id}&van=${vandaag()}&tot=2999-12-31`) : []]);
   const komend = A.filter((a) => a.status === 'gepland');
   behCache = B;
   const open = B.filter((b) => !b.factuur_id);
   openDlg(esc(k.voornaam + ' ' + k.achternaam), `<div class="form"><div><label>Klantnummer</label>${k.nummer}</div><div><label>Geboortedatum</label>${dnl(k.geboortedatum)}</div>
     <div><label>Adres</label>${esc(`${k.straat} ${k.huisnummer}`.trim()) || '–'}<br>${esc(`${k.postcode} ${k.plaats}`.trim())}</div><div><label>Contact</label>${esc(k.email) || '–'}<br>${esc(k.telefoon)}</div>
     <div class="full"><label>Opmerking</label>${esc(k.opmerking) || '–'}</div></div>
-    <div class="kpis" style="margin-top:16px"><div class="kpi"><span>Behandelingen</span><b>${B.length}</b></div><div class="kpi"><span>Totaal besteed</span><b>${eur0(k.besteed)}</b></div><div class="kpi"><span>Facturen</span><b>${F.length}</b></div></div>
-    ${open.length > 1 ? `<p><button class="btn sm ghost" data-facall="${k.id}">Alle ${open.length} open behandelingen factureren</button></p>` : ''}
+    <div class="kpis" style="margin-top:16px"><div class="kpi"><span>Behandelingen</span><b>${B.length}</b></div><div class="kpi"><span>Totaal besteed</span><b>${eur0(k.besteed)}</b></div>${F ? `<div class="kpi"><span>Facturen</span><b>${F.length}</b></div>` : ''}</div>
+    ${open.length > 1 && mag('facturen') ? `<p><button class="btn sm ghost" data-facall="${k.id}">Alle ${open.length} open behandelingen factureren</button></p>` : ''}
     ${komend.length ? `<h3 class="sec">Komende afspraken</h3><div class="wl-klant">${komend.map((a) => `<a href="#" data-afs="${a.id}">${datumLang(a.datum)}, ${a.begin} uur · ${esc(a.diensten.map((x) => x.naam).join(', '))}</a>`).join('')}</div>` : ''}
     <h3 class="sec">Behandelingen</h3>${behTable(B, { klant: false })}`,
-  `<button class="btn ghost danger" data-delklant="${k.id}">Verwijderen</button><button class="btn ghost" data-editklant="${k.id}">Gegevens wijzigen</button><button class="btn ghost" data-newafsklant="${k.id}">Afspraak plannen</button><button class="btn" data-newbehklant="${k.id}">Nieuwe behandeling</button>`);
+  `${mag('klanten') ? `<button class="btn ghost danger" data-delklant="${k.id}">Verwijderen</button><button class="btn ghost" data-editklant="${k.id}">Gegevens wijzigen</button>` : ''}${mag('agenda') ? `<button class="btn ghost" data-newafsklant="${k.id}">Afspraak plannen</button>` : ''}${mag('behandelingen') ? `<button class="btn" data-newbehklant="${k.id}">Nieuwe behandeling</button>` : ''}`);
 }
 async function klantForm(id, terug) {
   const k = id ? await api('GET', '/klanten/' + id) : {};
@@ -611,25 +721,45 @@ async function saveKlant(id, terug) {
 }
 
 // Uitgave
-function uitForm(id) {
-  const u = id ? uitCache.find((x) => x.id === id) : { datum: vandaag(), onderdeel: 'Algemeen', categorie: 'Producten', betaalwijze: 'Pin' };
-  openDlg(id ? 'Uitgave wijzigen' : 'Nieuwe uitgave', `<form id="uitForm" class="form">
-    <div><label for="u_datum">Datum</label><input id="u_datum" name="datum" type="date" value="${u.datum}"></div>
+function uitForm(id, start = null) {
+  const u = id ? uitCache.find((x) => x.id === id) : { datum: vandaag(), onderdeel: 'Algemeen', categorie: 'Producten', betaalwijze: 'Pin', ...(start?.voorstel || {}) };
+  const ond = [...new Set([...META.onderdelenActief, 'Algemeen', u.onderdeel])];
+  const bedr = (x) => (x != null && x !== '' ? Number(x).toFixed(2).replace('.', ',') : '');
+  uitForm.btwHand = id ? true : start?.voorstel?.btw != null;
+  const kop = start ? (start.tekst
+    ? `<p class="note gevonden" style="margin-top:0">Ingelezen uit <b>${esc(start.bon_naam)}</b>. Controleer de gegevens en vul aan wat ontbreekt.</p>`
+    : `<p class="note warn" style="margin-top:0">In <b>${esc(start.bon_naam)}</b> staat geen leesbare tekst (scan of foto). Het bestand wordt als bon bewaard; vul de gegevens zelf in.</p>`)
+    + (start.dubbel ? '<p class="note warn">Let op: een factuur met dit nummer van deze leverancier staat er al in.</p>' : '') : '';
+  openDlg(id ? 'Uitgave wijzigen' : start ? 'Inkoopfactuur' : 'Nieuwe uitgave', `${kop}<form id="uitForm" class="form">
+    <div><label for="u_datum">Datum</label><input id="u_datum" name="datum" type="date" value="${u.datum || vandaag()}"></div>
     <div><label for="u_lev">Leverancier</label><input id="u_lev" name="leverancier" value="${esc(u.leverancier ?? '')}"></div>
-    <div><label for="u_ond">Onderdeel</label><select id="u_ond" name="onderdeel">${opts(META.uitgaveOnderdelen, u.onderdeel)}</select></div>
+    <div><label for="u_fnr">Factuurnummer</label><input id="u_fnr" name="factuurnummer" value="${esc(u.factuurnummer ?? '')}"></div>
+    <div><label for="u_ond">Onderdeel</label><select id="u_ond" name="onderdeel">${opts(ond, u.onderdeel)}</select></div>
     <div><label for="u_cat">Categorie</label><select id="u_cat" name="categorie">${opts(META.categorieen, u.categorie)}</select></div>
-    <div class="full"><label for="u_oms">Omschrijving</label><input id="u_oms" name="omschrijving" value="${esc(u.omschrijving ?? '')}"></div>
-    <div><label for="u_bed">Bedrag incl. btw</label><input id="u_bed" name="bedrag" inputmode="decimal" value="${u.bedrag != null ? Number(u.bedrag).toFixed(2).replace('.', ',') : ''}" placeholder="0,00"></div>
     <div><label for="u_wz">Betaalwijze</label><select id="u_wz" name="betaalwijze">${opts(META.betaalwijzen, u.betaalwijze)}</select></div>
-    <div class="full"><label for="u_bon">Bon (foto of PDF)${u.bon_naam ? ` – huidige: ${esc(u.bon_naam)}` : ''}</label><input id="u_bon" name="bon" type="file" accept="image/*,application/pdf"></div></form>`,
+    <div class="full"><label for="u_oms">Omschrijving</label><input id="u_oms" name="omschrijving" value="${esc(u.omschrijving ?? '')}"></div>
+    <div><label for="u_bed">Bedrag incl. btw</label><input id="u_bed" name="bedrag" inputmode="decimal" value="${bedr(u.bedrag)}" placeholder="0,00"></div>
+    <div><label for="u_btw">Waarvan btw</label><input id="u_btw" name="btw" inputmode="decimal" value="${bedr(u.btw)}" placeholder="${META.btwTarief ? '0,00' : '0,00 (KOR)'}"></div>
+    ${start ? `<input type="hidden" name="bon_bestand" value="${esc(start.bon_bestand)}"><input type="hidden" name="bon_naam" value="${esc(start.bon_naam)}">
+      <div class="full"><label>Bon</label><a href="/api/uitgaven/los/${encodeURIComponent(start.bon_bestand)}" target="_blank" rel="noopener" style="color:var(--berry)">${esc(start.bon_naam)} bekijken</a></div>`
+    : `<div class="full"><label for="u_bon">Bon (foto of PDF)${u.bon_naam ? ` – huidige: ${esc(u.bon_naam)}` : ''}</label><input id="u_bon" name="bon" type="file" accept="image/*,application/pdf"></div>`}</form>`,
   `${id ? `<button class="btn ghost danger" data-deluit="${id}">Verwijderen</button>` : ''}<button class="btn ghost" data-close>Annuleren</button><button class="btn" data-saveuit="${id || ''}">Opslaan</button>`);
+  uitForm.start = start;
 }
 async function saveUit(id) {
   const fd = new FormData($('#uitForm'));
   fd.set('bedrag', String(num(fd.get('bedrag'))));
+  if (String(fd.get('btw') || '').trim() === '') fd.delete('btw'); else fd.set('btw', String(num(fd.get('btw'))));
   if (!fd.get('bon')?.size) fd.delete('bon');
-  await (id ? api('PUT', '/uitgaven/' + id, fd) : api('POST', '/uitgaven', fd));
-  closeDlg(); toast('Uitgave opgeslagen'); render();
+  const r = await (id ? api('PUT', '/uitgaven/' + id, fd) : api('POST', '/uitgaven', fd));
+  closeDlg(); toast(r.dubbel ? 'Opgeslagen. Let op: deze factuur stond er al in.' : 'Uitgave opgeslagen'); render();
+}
+async function pdfUpload(f) {
+  if (!f) return;
+  toast('Factuur wordt gelezen…');
+  const fd = new FormData(); fd.append('bon', f);
+  const r = await api('POST', '/uitgaven/herken', fd);
+  uitForm(null, r);
 }
 
 // Diensten en prijzen
@@ -641,7 +771,7 @@ function procentDlg() {
     <div><label for="pcP">Percentage</label><input id="pcP" inputmode="decimal" value="5" placeholder="bijv. 5 of -3"></div>
     <div><label for="pcA">Afronden</label>${afrSel('pcA')}</div>
     <div><label for="pcV">Ingangsdatum</label><input id="pcV" type="date" value="${iso(new Date(new Date().getFullYear() + 1, 0, 1))}"></div>
-    <div><label for="pcO">Diensten</label><select id="pcO">${opts(['Totaal', ...META.onderdelen], 'Totaal', { Totaal: 'Alle actieve diensten' })}</select></div></div>
+    <div><label for="pcO">Diensten</label><select id="pcO">${opts(['Totaal', ...META.onderdelenActief], 'Totaal', { Totaal: 'Alle actieve diensten' })}</select></div></div>
     <div id="pcLijst" style="margin-top:14px"></div>
     <p class="note">De basis is de prijs die op de dag vóór de ingangsdatum geldt. Bestaande behandelingen en facturen veranderen niet.</p>`,
   `<button class="btn ghost" data-close>Annuleren</button><button class="btn" data-act="procentOpslaan">Prijzen opslaan</button>`);
@@ -660,7 +790,7 @@ async function procentVoorbeeld() {
 function dienstForm(id) {
   const d = id ? dienstCache.find((x) => x.id === id) : null;
   openDlg(d ? 'Dienst wijzigen' : 'Nieuwe dienst', `<div class="form"><div class="full"><label for="dN">Naam</label><input id="dN" value="${esc(d?.naam ?? '')}"></div>
-    <div><label for="dO">Onderdeel</label><select id="dO">${opts(META.onderdelen, d?.onderdeel)}</select></div>
+    <div><label for="dO">Onderdeel</label><select id="dO">${opts([...new Set([...META.onderdelenActief, ...(d ? [d.onderdeel] : [])])], d?.onderdeel)}</select></div>
     <div><label for="dD">Standaardduur (uur)</label><input id="dD" inputmode="decimal" value="${dec(d?.duur ?? '')}"></div>
     <div class="full"><label class="chk"><input type="checkbox" id="dA" ${!d || d.actief ? 'checked' : ''}> Actief (te kiezen bij een nieuwe behandeling)</label></div>
     ${d ? '' : `<div><label for="dP">Prijs incl. btw</label><input id="dP" inputmode="decimal"></div><div><label for="dV">Prijs geldig vanaf</label><input id="dV" type="date" value="${vandaag()}"></div>`}</div>
@@ -700,12 +830,23 @@ async function reloadDienst(id) { dienstCache = await api('GET', '/diensten'); r
 
 // ---------- events ----------
 document.addEventListener('click', run(async (e) => {
-  const t = e.target.closest('[data-act],[data-close],[data-ond],[data-klant],[data-fac],[data-mkfac],[data-beh],[data-itab],[data-go],[data-gebr],[data-savegebr],[data-pay],[data-unpay],[data-sent],[data-mail],[data-sendmail],[data-delfac],[data-rm],[data-savebeh],[data-delbeh],[data-editklant],[data-saveklant],[data-delklant],[data-newbehklant],[data-facall],[data-edituit],[data-saveuit],[data-deluit],[data-prijs],[data-addprijs],[data-delprijs],[data-editdienst],[data-savedienst],[data-wk],[data-afs],[data-newafs],[data-afsdel],[data-afsann],[data-afsedit],[data-afsmail],[data-afsrond],[data-afsterug],[data-afsannmail],[data-afsview],[data-afsstuur],[data-afsklaar],[data-afrm],[data-newafsklant]');
+  const t = e.target.closest('[data-act],[data-close],[data-ond],[data-klant],[data-fac],[data-mkfac],[data-beh],[data-itab],[data-go],[data-gebr],[data-savegebr],[data-pay],[data-unpay],[data-sent],[data-mail],[data-sendmail],[data-delfac],[data-rm],[data-savebeh],[data-delbeh],[data-editklant],[data-saveklant],[data-delklant],[data-newbehklant],[data-facall],[data-edituit],[data-saveuit],[data-deluit],[data-prijs],[data-addprijs],[data-delprijs],[data-editdienst],[data-savedienst],[data-wk],[data-afs],[data-newafs],[data-afsdel],[data-afsann],[data-afsedit],[data-afsmail],[data-afsrond],[data-afsterug],[data-afsannmail],[data-afsview],[data-afsstuur],[data-afsklaar],[data-afrm],[data-newafsklant],[data-stelsel],[data-ondedit],[data-saveond],[data-delond],[data-dellogo]');
   if (!t) return;
   if (e.target.closest('input,select,textarea,label')) return;
   const d = t.dataset;
   if (t.tagName === 'A' && !t.getAttribute('href')?.startsWith('/')) e.preventDefault();
   if ('close' in d) return closeDlg();
+  if (d.stelsel) { btwF.stelsel = d.stelsel; return render(); }
+  if (d.ondedit) return ondForm(+d.ondedit);
+  if ('saveond' in d) {
+    const body = { naam: v('oN'), kleur: v('oK'), handelsnaam: v('oH'), ondertitel: v('oT'), ...($('#oA') ? { actief: $('#oA').checked } : {}) };
+    const o = d.saveond ? await api('PUT', '/onderdelen/' + d.saveond, body) : await api('POST', '/onderdelen', body);
+    await herlaadMerk(); await render();
+    if (!d.saveond) { ondCache = await api('GET', '/onderdelen'); toast('Onderdeel toegevoegd; voeg eventueel een logo toe'); return ondForm(o.id); }
+    closeDlg(); return toast('Onderdeel opgeslagen');
+  }
+  if (d.delond) { if (t.dataset.zeker !== '1') { t.dataset.zeker = '1'; t.textContent = 'Zeker weten?'; return; } await api('DELETE', '/onderdelen/' + d.delond); closeDlg(); await herlaadMerk(); toast('Onderdeel verwijderd'); return render(); }
+  if (d.dellogo) { await api('DELETE', `/onderdelen/${d.dellogo}/logo${d.wit ? '?wit=1' : ''}`); await herlaadMerk(); await render(); ondCache = await api('GET', '/onderdelen'); return ondForm(+d.dellogo); }
   if (d.wk !== undefined) { const x = pd(agWeek); x.setDate(x.getDate() + 7 * +d.wk); agWeek = +d.wk ? iso(x) : maandag(new Date()); return render(); }
   if (d.afsklaar) {
     if (draft.some((l) => !l.prijs && l.prijs !== 0)) return toast('Vul de prijzen in');
@@ -765,7 +906,7 @@ document.addEventListener('click', run(async (e) => {
   if (d.go) { closeDlg(); location.hash = d.go; return; }
   if (d.gebr) return gebrForm(+d.gebr);
   if ('savegebr' in d) return saveGebr(d.savegebr ? +d.savegebr : null);
-  if (d.itab) { instTab = d.itab; return render(); }
+  if (d.itab) { instTab = d.itab; if (location.hash !== '#instellingen') { location.hash = 'instellingen'; return; } return render(); }
   if (d.savebeh) { await api('PUT', '/behandelingen/' + d.savebeh, { omschrijving: v('ebO'), datum: v('ebD'), duur: num(v('ebU')), prijs: num(v('ebP')) }); closeDlg(); toast('Behandeling opgeslagen'); return render(); }
   if (d.delbeh) { if (t.dataset.zeker !== '1') { t.dataset.zeker = '1'; t.textContent = 'Zeker weten?'; return; } await api('DELETE', '/behandelingen/' + d.delbeh); closeDlg(); toast('Behandeling verwijderd'); return render(); }
   if (d.editklant) return klantForm(+d.editklant);
@@ -790,6 +931,11 @@ document.addEventListener('click', run(async (e) => {
   if ('savedienst' in d) return saveDienst(d.savedienst ? +d.savedienst : null);
   switch (d.act) {
     case 'newBeh': return newBeh();
+    case 'newOnd': return ondForm(null);
+    case 'saveModPr': {
+      const uit = [...document.querySelectorAll('[data-modpr]')].filter((c) => !c.checked).map((c) => c.dataset.modpr);
+      await api('PUT', '/instellingen', { modules_uit: uit.join(',') }); await herlaadMerk(); toast('Modules opgeslagen'); return render();
+    }
     case 'newAfs': return afsForm({ datum: agWeek > vandaag() ? agWeek : vandaag() });
     case 'afsOpslaan': return afsOpslaan();
     case 'afsAdd': afsLees(); afs.diensten.push(dDiensten.find((x) => x.actief).id); if (!afs.eindHand) afs.eind = afsEind(); return tekenAfsForm();
@@ -800,7 +946,7 @@ document.addEventListener('click', run(async (e) => {
     case 'impBevestig': {
       if (t.dataset.zeker !== '1') { t.dataset.zeker = '1'; t.textContent = 'Zeker weten? Klik nog een keer'; return; }
       t.disabled = true;
-      try { const r = await importStuur(true); closeDlg(); META = await api('GET', '/me'); MERK = (await api('GET', '/merk')).namen; toast(`Ingelezen: ${r.klanten} klanten, ${r.behandelingen} behandelingen, ${r.uitgaven} uitgaven`); location.hash = 'dashboard'; return render(); }
+      try { const r = await importStuur(true); closeDlg(); await herlaadMerk(); toast(`Ingelezen: ${r.klanten} klanten, ${r.behandelingen} behandelingen, ${r.uitgaven} uitgaven`); location.hash = 'dashboard'; return render(); }
       finally { t.disabled = false; }
     }
     case 'mijnWw': return mijnWachtwoord();
@@ -822,7 +968,7 @@ document.addEventListener('click', run(async (e) => {
     case 'saveInst': {
       const body = {};
       document.querySelectorAll('[data-inst]').forEach((el) => { body[el.dataset.inst] = el.value; });
-      await api('PUT', '/instellingen', body); META = await api('GET', '/me'); MERK = (await api('GET', '/merk')).namen; toast('Instellingen opgeslagen'); return render();
+      await api('PUT', '/instellingen', body); await herlaadMerk(); toast('Instellingen opgeslagen'); return render();
     }
     case 'saveMail': return saveMail();
     case 'testMail': { t.disabled = true; try { const r = await api('POST', '/mail/test', {}); toast('Testmail verstuurd naar ' + r.aan); } finally { t.disabled = false; } return; }
@@ -862,6 +1008,16 @@ document.addEventListener('change', run(async (e) => {
     if (t.id !== 'afD') tekenAfsForm();
     return;
   }
+  if (t.id === 'gR') { document.querySelectorAll('[data-gmod]').forEach((c) => { c.disabled = t.value === 'beheerder'; }); $('#gModNote').textContent = t.value === 'beheerder' ? 'Een beheerder kan altijd alles.' : 'Kies wat deze medewerker mag gebruiken.'; return; }
+  if (t.id === 'pdfIn') { const f = t.files[0]; t.value = ''; return pdfUpload(f); }
+  if (t.id === 'bwJaar' || t.id === 'bwPer' || t.id === 'bwNr') { btwF[t.id.slice(2).toLowerCase()] = t.value; if (t.id === 'bwPer') btwF.nr = '1'; return render(); }
+  if (t.dataset.hand) { btwHand[t.dataset.hand] = num(t.value); return btwTotalen(); }
+  if (t.id === 'oLogo' || t.id === 'oLogoWit') {
+    const f = t.files[0]; if (!f) return;
+    const fd = new FormData(); fd.append('logo', f);
+    await api('POST', `/onderdelen/${t.dataset.ond}/logo${t.id === 'oLogoWit' ? '?wit=1' : ''}`, fd);
+    toast('Logo opgeslagen'); await herlaadMerk(); return ondForm(+t.dataset.ond);
+  }
   if (t.id === 'fJaar') { filt.jaar = t.value; return render(); }
   if (t.id === 'nbDat' && t.value) {
     dprijzen = await api('GET', '/diensten/prijzen-op/' + t.value);
@@ -876,6 +1032,8 @@ document.addEventListener('change', run(async (e) => {
 
 let zoekTimer;
 document.addEventListener('input', (e) => {
+  if (e.target.id === 'u_btw') { uitForm.btwHand = e.target.value.trim() !== ''; return; }
+  if (e.target.id === 'u_bed' && !uitForm.btwHand && META.btwTarief) { const b = num(e.target.value); $('#u_btw').value = b ? (Math.round(b * META.btwTarief / (1 + META.btwTarief) * 100) / 100).toFixed(2).replace('.', ',') : ''; return; }
   if (['pcP', 'pcV'].includes(e.target.id)) { clearTimeout(procentVoorbeeld.t); procentVoorbeeld.t = setTimeout(procentVoorbeeld, 250); return; }
   if (e.target.id === 'npPct') { const p = num(e.target.value); if (e.target.value.trim()) $('#npP').value = metProcent(Number(e.target.dataset.basis), p, Number(v('npA'))).toFixed(2).replace('.', ','); return; }
   if (e.target.id === 'npV') { const b = $('[data-addprijs]'); if (b) prijsHint(+b.dataset.addprijs); return; }
@@ -918,8 +1076,9 @@ function oogjes() {
 new MutationObserver(oogjes).observe(document.body, { childList: true, subtree: true });
 
 async function start() {
-  try { MERK = (await api('GET', '/merk')).namen; document.title = `${merkNamen().join(' · ')} · ${PRODUCT}`; } catch { /* standaardnaam */ }
+  try { const m = await api('GET', '/merk'); MERK = m.namen; huisstijl(m.huiskleur); document.title = `${merkNamen().join(' · ')} · ${PRODUCT}`; } catch { /* standaardnaam */ }
   try { META = await api('GET', '/me'); } catch { return; }
+  huisstijl(META.huiskleur, META.onderdeelInfo);
   if (META.ik?.moet_wijzigen) return showWijzig();
   render();
 }

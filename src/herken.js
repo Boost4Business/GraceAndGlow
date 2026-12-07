@@ -67,7 +67,7 @@ const CATEGORIE_WOORDEN = [
   ['Marketing', /advertent|google ads|drukwerk|flyer|visitekaart|reclame/i],
   ['Huisvesting', /\bhuur\b|energie|elektra|schoonmaak/i],
   ['Administratie', /boekhoud|software|abonnement|hosting|domeinnaam|licentie|accountant|verzekering/i],
-  ['Reiskosten', /brandstof|benzine|diesel|parkeer|ns\b|trein|ov-chip|taxi/i],
+  ['Reiskosten', /brandstof|benzine|diesel|parkeren|parkeerkosten|treinkaart|ov-chip|taxi/i],
   ['Apparatuur', /lamp|apparaat|machine|frees|stoel|tafel|computer|laptop|printer/i],
 ];
 
