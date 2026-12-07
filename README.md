@@ -52,6 +52,31 @@ docker compose down
 
 Stel je mailprovider in via *Instellingen → E-mail versturen* (KPN, Ziggo, Gmail, iCloud, Microsoft 365 zakelijk of handmatig). Voor Gmail en iCloud heb je een app-wachtwoord nodig. Persoonlijke Outlook.com/Hotmail-adressen worden niet ondersteund, omdat Microsoft daarvoor geen gewoon wachtwoord meer toestaat.
 
+## Online zetten bij mijn.host (altijd bereikbaar)
+
+De app kan ook draaien op een webhostingpakket bij mijn.host (DirectAdmin met *Setup Node.js App*), bijvoorbeeld op `https://app.boost4business.nl`. Dan werkt hij ook als de eigen computer uit staat. Dit kost niets extra: Node.js, subdomeinen, SSL en dagelijkse back-ups zitten in elk pakket.
+
+1. **Subdomein**: DirectAdmin → *Subdomeinbeheer* → `app`. Daarna *SSL-certificaten* → Let's Encrypt voor `app.boost4business.nl`, en zet *Force SSL with https redirect* aan.
+2. **Bestanden**: maak in de hoofdmap (dus niet in `public_html`) de mappen `gg-app` en `gg-data`. Upload `app-online.zip` naar `gg-app` en pak hem daar uit.
+3. **Node.js-app**: *Extra Kenmerken → Setup Node.js App → Create Application*
+   - Node.js version: **22 of hoger** (de app gebruikt de ingebouwde `node:sqlite`)
+   - Application mode: Production
+   - Application root: `gg-app`
+   - Application URL: `app.boost4business.nl`
+   - Application startup file: `app.cjs`
+   - Environment variables: `ADMIN_PASSWORD` (minstens 12 tekens), `DATA_DIR` = `/home/<gebruikersnaam>/gg-data`, `COOKIE_SECURE` = `true`, `TRUST_PROXY` = `true`, `NODE_ENV` = `production`
+
+   Klik *Create*, dan *Run NPM Install*, dan *Restart*.
+4. Open `https://app.boost4business.nl`, log in en vul *Instellingen* in.
+
+**Gegevens overzetten van de computer:** maak op de computer een back-up (`backup-mac.command`), stop de app in *Setup Node.js App*, maak `gg-data` leeg, upload het `.tgz`-bestand naar `gg-data`, pak het uit en start de app weer. Gebruik daarna alleen nog de online versie, anders raken de gegevens verdeeld over twee plekken.
+
+**Bijwerken:** upload de nieuwe `app-online.zip` naar `gg-app`, pak uit (overschrijven), en klik *Run NPM Install* en *Restart*. Aan `gg-data` kom je niet.
+
+## Automatische back-up
+
+De app maakt elke dag bij het eerste gebruik een kopie van de database in `backups` naast de gegevens (of in `BACKUP_DIR`), en kopieert nieuwe bonnen mee. De laatste 30 dagen blijven staan, plus de eerste kopie van elke maand. Download de map `backups` eens per maand naar je eigen computer: facturen moet je 7 jaar bewaren.
+
 ## Ontwikkelen
 
 Vereist Node.js 22.13 of nieuwer (gebruikt de ingebouwde `node:sqlite`).
@@ -68,6 +93,8 @@ npm test
 | `src/db.js` | Databaseschema en standaardgegevens uit het spreadsheet |
 | `src/app.js` | REST-API en login |
 | `src/pdf.js`, `src/mail.js` | Factuur-PDF en e-mail |
+| `src/backup.js` | Dagelijkse automatische back-up |
+| `app.cjs` | Startbestand voor Passenger-hosting (mijn.host) |
 | `public/` | Frontend (HTML, CSS, JavaScript zonder build-stap) |
 | `test/` | Tests voor rekenregels en API |
 
