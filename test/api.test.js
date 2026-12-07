@@ -167,3 +167,50 @@ test('gebruikers: aanmaken met initieel wachtwoord, verplicht wijzigen, rollen',
   assert.equal((await api('PUT', '/api/gebruikers/' + g.id, { actief: false })).status, 200);
   assert.equal((await login('almiralda', 'opnieuw123')).status, 401);
 });
+
+test('importeren uit Excel: eerst voorbeeld, dan back-up en overschrijven', async () => {
+  const { default: ExcelJS } = await import('exceljs');
+  const wb = new ExcelJS.Workbook();
+  const k = wb.addWorksheet('Klanten');
+  k.addRow(['Klantenbestand']); k.addRow([]);
+  k.addRow(['Klant#', 'Klantnaam', 'Voornaam', 'Achternaam', 'Straat', 'Huisnummer', 'Postcode', 'Plaats', 'E-mail', 'Telefoon', 'Geboorte-datum', 'Opmerking']);
+  k.addRow(['K001', 'Test Klant', 'Test', 'Klant', 'Straat', '1', '1234ab', 'Plaats', ' ', ' ', new Date(Date.UTC(1980, 0, 2)), 'biab']);
+  k.addRow(['K007', 'Twee Klant', 'Twee', 'Klant']);
+  const b = wb.addWorksheet('Behandelingen');
+  b.addRow(['Nr.', 'Klantnummer', 'Datum', 'Klantnaam', 'Onderdeel', 'Dienst / behandeling', 'Tijd (uren)', 'Prijs incl. btw', 'Btw bedrag omzet', 'Omzet excl. btw']);
+  b.addRow(['B001', 'K001', new Date(Date.UTC(2026, 8, 24)), 'Test Klant', 'Nagelstyling', 'BiaB met kleur  ', ' ', 52.5, 0, 52.5]);
+  b.addRow(['B002', 'K007', new Date(Date.UTC(2026, 9, 1)), 'Twee Klant', 'Nagelstyling', 'Nieuw ding', 1.5, 10, 0, 10]);
+  b.addRow([null, null, null, ' ', null, null, null, 0, 0, 0]);
+  const u = wb.addWorksheet('Uitgaven');
+  u.addRow(['Datum', 'Leverancier', 'Onderdeel', 'Categorie', 'Omschrijving', 'Bedrag incl. btw', 'Betaalwijze', 'Btw-bedrag', 'Bedrag excl. btw']);
+  u.addRow([new Date(Date.UTC(2026, 1, 16)), 'Lev', 'Coaching', 'Opleiding', 'cursus', 665.5, 'Bank', 0, 665.5]);
+  const a = wb.addWorksheet('Assortiment');
+  a.addRow(['Omschrijving', 'Bedrag']); a.addRow(['BiaB met kleur  ', 52.5]); a.addRow(['Nieuw ding', 10]);
+  const i = wb.addWorksheet('Instellingen');
+  i.addRow([null, 'Handelsnaam 2', 'de kleurencoach \npraktijk voor kleuradviezen', 'Kleuradvies']);
+  i.addRow([null, 'KvK-nummer', 8172734]); i.addRow([null, 'Telefoon', 612345678]);
+  const buf = Buffer.from(await wb.xlsx.writeBuffer());
+  const stuur = async (q) => {
+    const fd = new FormData(); fd.append('bestand', new Blob([buf]), 'test.xlsx');
+    const r = await fetch(base + '/api/import/excel' + q, { method: 'POST', headers: { cookie }, body: fd });
+    return { status: r.status, body: await r.json() };
+  };
+  const v = await stuur('');
+  assert.equal(v.status, 200, JSON.stringify(v.body));
+  assert.equal(v.body.voorbeeld, true);
+  assert.deepEqual([v.body.klanten, v.body.behandelingen, v.body.uitgaven, v.body.diensten], [2, 2, 1, 2]);
+  assert.ok(v.body.nu.klanten > 0);
+  const r = await stuur('?bevestig=1');
+  assert.equal(r.status, 200);
+  assert.ok(fs.existsSync(path.join(dir, 'backups', r.body.backup)));
+  const kl = (await api('GET', '/api/klanten')).body;
+  assert.deepEqual(kl.map((x) => x.nummer).sort(), ['K001', 'K007']);
+  const beh = (await api('GET', '/api/behandelingen')).body;
+  assert.equal(beh.length, 2);
+  assert.equal(beh.find((x) => x.id === 1).duur, 2); // duur van bestaande dienst met dezelfde naam
+  assert.equal((await api('GET', '/api/facturen')).body.length, 0);
+  const inst = (await api('GET', '/api/instellingen')).body;
+  assert.equal(inst.naam_kleuradvies, 'de kleurencoach'); assert.equal(inst.ondertitel_kleuradvies, 'praktijk voor kleuradviezen');
+  assert.equal(inst.kvk, '08172734'); assert.equal(inst.telefoon, '0612345678');
+  assert.equal((await api('GET', '/api/gebruikers')).status, 200); // gebruikers blijven
+});

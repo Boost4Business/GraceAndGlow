@@ -12,6 +12,7 @@ import {
 } from './rules.js';
 import { factuurPdf } from './pdf.js';
 import { hashWachtwoord, controleerWachtwoord, MIN_LENGTE } from './wachtwoord.js';
+import { leesExcel, overschrijf } from './import.js';
 import { backupMiddleware } from './backup.js';
 import { mailConfig, mailIngesteld, verstuurMail, mailFoutTekst, MAILPROVIDERS } from './mail.js';
 
@@ -185,6 +186,32 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
     if (!actief) db.prepare('DELETE FROM sessies WHERE gebruiker_id = ?').run(g.id);
     res.json(db.prepare(`SELECT ${gebruikerVelden} FROM gebruikers WHERE id = ?`).get(g.id));
   }));
+  // ---------- Importeren uit Excel (beheerder) ----------
+  // Zonder bevestig=1 alleen een voorbeeld; met bevestig=1 eerst een back-up en dan overschrijven.
+  const excelUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024 } });
+  app.post('/api/import/excel', alleenBeheerder, excelUpload.single('bestand'), h(async (req, res) => {
+    if (!req.file) fout(400, 'Kies een Excel-bestand');
+    const data = await leesExcel(req.file.buffer, db.prepare('SELECT naam, duur FROM diensten').all());
+    const jaren = data.behandelingen.map((b) => b.datum.slice(0, 4)).sort();
+    const vanaf = `${jaren[0] || new Date().getFullYear()}-01-01`;
+    const samenvatting = {
+      klanten: data.klanten.length, behandelingen: data.behandelingen.length, uitgaven: data.uitgaven.length, diensten: data.diensten.length,
+      omzet: round2(data.behandelingen.reduce((s, b) => s + b.prijs, 0)), kosten: round2(data.uitgaven.reduce((s, u) => s + u.bedrag, 0)),
+      instellingen: data.instellingen, waarschuwingen: data.waarschuwingen, prijzen_vanaf: vanaf,
+      nu: {
+        klanten: db.prepare('SELECT COUNT(*) n FROM klanten WHERE gearchiveerd = 0').get().n, behandelingen: db.prepare('SELECT COUNT(*) n FROM behandelingen').get().n,
+        facturen: db.prepare('SELECT COUNT(*) n FROM facturen').get().n, uitgaven: db.prepare('SELECT COUNT(*) n FROM uitgaven').get().n,
+      },
+    };
+    if (req.query.bevestig !== '1') return res.json({ voorbeeld: true, ...samenvatting });
+    const bdir = backupDir === false ? path.join(dataDir, 'backups') : (backupDir || path.join(dataDir, 'backups'));
+    fs.mkdirSync(bdir, { recursive: true });
+    const kopie = path.join(bdir, `voor-import-${new Date().toISOString().replace(/[:.]/g, '-')}.db`);
+    db.prepare('VACUUM INTO ?').run(kopie);
+    overschrijf(db, data, vanaf);
+    res.json({ voorbeeld: false, backup: path.basename(kopie), ...samenvatting });
+  }));
+
   // Beheerder geeft een nieuw initieel wachtwoord; de gebruiker moet het bij de volgende keer inloggen wijzigen
   app.post('/api/gebruikers/:id/wachtwoord', alleenBeheerder, h((req, res) => {
     const g = db.prepare('SELECT * FROM gebruikers WHERE id = ?').get(req.params.id) || fout(404, 'Gebruiker niet gevonden');

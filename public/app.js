@@ -235,7 +235,7 @@ const VIEWS = {
     </div><p class="note">Een wijziging van de btw-regeling geldt voor nieuwe behandelingen en uitgaven. Wat al is vastgelegd verandert niet.</p>${opslaan}</div>`;
     else if (instTab === 'mail') body = `<div class="narrow">${mailKaart(s)}</div>`;
     else if (instTab === 'gebruikers') body = await gebruikersKaart();
-    else body = `<div class="grid2">${toegangKaart()}<div class="card"><h2>Exporteren</h2><p class="note" style="margin-top:0">CSV-bestanden openen in Excel.</p><div class="row-actions">
+    else body = `${META.ik?.rol === 'beheerder' ? importKaart() : ''}<div class="grid2">${toegangKaart()}<div class="card"><h2>Exporteren</h2><p class="note" style="margin-top:0">CSV-bestanden openen in Excel.</p><div class="row-actions">
       ${['klanten', 'behandelingen', 'facturen', 'uitgaven'].map((x) => `<a class="btn sm ghost" style="display:inline-flex;align-items:center;text-decoration:none" href="/api/export/${x}.csv">${x[0].toUpperCase() + x.slice(1)}</a>`).join('')}</div></div></div>`;
     return `<div class="head"><div><h1>Instellingen</h1></div></div>
       <div class="seg itabs" role="tablist">${T.map(([k, l]) => `<button role="tab" data-itab="${k}" aria-selected="${k === instTab}" class="${k === instTab ? 'on' : ''}">${l}</button>`).join('')}</div>
@@ -243,6 +243,26 @@ const VIEWS = {
   },
 };
 let instTab = 'bedrijf', gebrCache = [];
+const importKaart = () => `<div class="card" style="margin-bottom:16px"><h2>Importeren uit Excel</h2>
+  <p class="note" style="margin-top:0">Lees het spreadsheet in (tabbladen Klanten, Behandelingen, Uitgaven, Assortiment en Instellingen). Je ziet eerst wat er wordt ingelezen. Bij bevestigen worden klanten, behandelingen, facturen, uitgaven en het assortiment <b>overschreven</b>; vlak daarvoor maakt de app een back-up. Gebruikers en mailinstellingen blijven staan.</p>
+  <div class="row-actions"><input type="file" id="impBestand" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" style="max-width:380px"><button class="btn ghost" data-act="impVoorbeeld">Bekijk wat er wordt ingelezen</button></div></div>`;
+async function importStuur(bevestig) {
+  const f = $('#impBestand')?.files?.[0] || importStuur.bestand;
+  if (!f) throw new Error('Kies eerst een Excel-bestand');
+  importStuur.bestand = f;
+  const fd = new FormData(); fd.append('bestand', f);
+  return api('POST', '/import/excel' + (bevestig ? '?bevestig=1' : ''), fd);
+}
+async function importVoorbeeld() {
+  const r = await importStuur(false);
+  const I = r.instellingen, L = { naam_nagelstyling: 'Handelsnaam Nagelstyling', naam_kleuradvies: 'Handelsnaam Kleuradvies', naam_coaching: 'Handelsnaam Coaching', eigenaar: 'Eigenaar', adres: 'Adres', postcode_plaats: 'Postcode en plaats', email: 'E-mail', telefoon: 'Telefoon', iban: 'IBAN', kvk: 'KvK', btw_nummer: 'Btw-nummer', btw_regeling: 'Btw-regeling' };
+  openDlg('Importeren uit Excel', `<div class="kpis"><div class="kpi"><span>Klanten</span><b>${r.klanten}</b></div><div class="kpi"><span>Behandelingen</span><b>${r.behandelingen}</b></div><div class="kpi"><span>Uitgaven</span><b>${r.uitgaven}</b></div><div class="kpi"><span>Diensten</span><b>${r.diensten}</b></div></div>
+    <p>Omzet ${eur(r.omzet)} incl. btw · uitgaven ${eur(r.kosten)} incl. btw. Prijzen in het assortiment gelden vanaf ${dnl(r.prijzen_vanaf)}. Ingelezen behandelingen hebben nog geen factuur.</p>
+    <h3 class="sec">Bedrijfsgegevens</h3><dl class="info">${Object.entries(L).filter(([k]) => I[k] != null).map(([k, l]) => `<dt>${l}</dt><dd>${esc(I[k])}${I[k.replace('naam_', 'ondertitel_')] && k.startsWith('naam_') ? ' – ' + esc(I[k.replace('naam_', 'ondertitel_')]) : ''}</dd>`).join('')}</dl>
+    ${r.waarschuwingen.length ? `<h3 class="sec">Let op</h3><ul class="note" style="margin:0;padding-left:18px">${r.waarschuwingen.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}
+    <p class="err" style="margin-top:14px">Dit vervangt wat nu in de app staat: ${r.nu.klanten} klanten, ${r.nu.behandelingen} behandelingen, ${r.nu.facturen} facturen en ${r.nu.uitgaven} uitgaven. Er wordt eerst een back-up gemaakt.</p>`,
+  '<button class="btn ghost" data-close>Annuleren</button><button class="btn ghost danger" data-act="impBevestig">Overschrijven</button>');
+}
 async function gebruikersKaart() {
   gebrCache = await api('GET', '/gebruikers');
   return `<div class="card"><div class="head" style="margin:0 0 8px"><div><h2>Gebruikers</h2><p class="note" style="margin:4px 0 0">Iedere gebruiker logt in met een eigen gebruikersnaam en wachtwoord. Een nieuwe gebruiker kiest bij de eerste keer inloggen een eigen wachtwoord.</p></div><button class="btn" data-act="newGebr">+ Nieuwe gebruiker</button></div>
@@ -589,6 +609,13 @@ document.addEventListener('click', run(async (e) => {
     case 'newBeh': return newBeh();
     case 'meer': return meer();
     case 'newGebr': return gebrForm(null);
+    case 'impVoorbeeld': return importVoorbeeld();
+    case 'impBevestig': {
+      if (t.dataset.zeker !== '1') { t.dataset.zeker = '1'; t.textContent = 'Zeker weten? Klik nog een keer'; return; }
+      t.disabled = true;
+      try { const r = await importStuur(true); closeDlg(); META = await api('GET', '/me'); MERK = (await api('GET', '/merk')).namen; toast(`Ingelezen: ${r.klanten} klanten, ${r.behandelingen} behandelingen, ${r.uitgaven} uitgaven`); location.hash = 'dashboard'; return render(); }
+      finally { t.disabled = false; }
+    }
     case 'mijnWw': return mijnWachtwoord();
     case 'wwOpslaan': try { await wachtwoordOpslaan(); closeDlg(); return toast('Je wachtwoord is gewijzigd'); } catch (err) { $('#wwErr').textContent = err.message; return; }
     case 'addLine': draft.push(line(dDiensten[0].id)); return drawLines();
