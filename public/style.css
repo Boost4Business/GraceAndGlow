@@ -240,3 +240,4 @@ input[type=color]{height:44px;padding:4px;cursor:pointer}
 .betvink{margin-top:14px;padding-top:12px;border-top:1px solid var(--line,#eddde3)}
 .betvink .form{margin-top:10px}
 .betvink .form[hidden]{display:none}
+[hidden]{display:none!important}

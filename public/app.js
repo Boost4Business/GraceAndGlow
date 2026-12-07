@@ -34,7 +34,7 @@ const dec = (n) => String(n ?? '').replace('.', ',');
 const slug = (o) => String(o ?? '').toLowerCase().normalize('NFD').replace(/[^a-z0-9]+/g, '-');
 const tag = (o) => `<span class="tag t-${slug(o)}">${esc(o)}</span>`;
 const stTag = (s) => `<span class="tag st-${esc(s)}">${s === 'verzonden' ? 'openstaand' : esc(s)}</span>`;
-const behSt = (b) => (b.factuur_id ? stTag(b.factuur_status) : b.betaald_op ? `<span class="tag st-betaald" title="${esc(b.betaalwijze || '')} · ${dnl(b.betaald_op)}">betaald${b.betaalwijze === 'Tikkie' ? ' (Tikkie)' : ''}</span>` : '<span class="tag st-open">open</span>');
+const behSt = (b) => (b.factuur_id ? stTag(b.factuur_status) : b.betaald_op ? `<span class="tag st-betaald" title="${esc(b.betaalwijze || '')} · ${dnl(b.betaald_op)}">betaald</span>` : '<span class="tag st-open">open</span>');
 const dot = (o) => `<i class="dot t-${slug(o)}" title="${esc(o)}"></i>`;
 // Huisstijlkleur en kleuren per onderdeel uit Instellingen
 function huisstijl(kleur, onderdelen = []) {
@@ -583,7 +583,7 @@ async function newBeh(klantId) {
     <a href="#" data-act="quickKlant" style="color:var(--berry);font-size:14px">+ nieuwe klant</a></div></div>
     <h3 style="margin:18px 0 8px;font-size:16px">Diensten</h3><div id="lines"></div><button class="btn sm ghost" data-act="addLine" style="margin-top:8px">+ Dienst toevoegen</button><p class="note" id="nbTot"></p>
     ${betaaldVelden('nb', null)}`,
-  mag('facturen') ? `<button class="btn ghost" data-close>Annuleren</button><button class="btn ghost" data-act="saveBeh">Opslaan</button><button class="btn" data-act="saveBehFac">Opslaan en factureren</button>`
+  mag('facturen') ? `<button class="btn ghost" data-close>Annuleren</button><button class="btn ghost" data-act="saveBeh">Opslaan</button><button class="btn" data-act="saveBehFac" id="nbFac">Opslaan en factureren</button>`
     : `<button class="btn ghost" data-close>Annuleren</button><button class="btn" data-act="saveBeh">Opslaan</button>`);
   drawLines();
 }
@@ -781,7 +781,7 @@ async function showKlant(id) {
     mag('facturen') ? api('GET', '/facturen?klant=' + id) : null, mag('agenda') ? api('GET', `/afspraken?klant=${id}&van=${vandaag()}&tot=2999-12-31`) : []]);
   const komend = A.filter((a) => a.status === 'gepland');
   behCache = B;
-  const open = B.filter((b) => !b.factuur_id);
+  const open = B.filter((b) => !b.factuur_id && !b.betaald_op);
   openDlg(esc(k.voornaam + ' ' + k.achternaam), `<div class="form"><div><label>Klantnummer</label>${k.nummer}</div><div><label>Geboortedatum</label>${dnl(k.geboortedatum)}</div>
     <div><label>Adres</label>${esc(`${k.straat} ${k.huisnummer}`.trim()) || '–'}<br>${esc(`${k.postcode} ${k.plaats}`.trim())}</div><div><label>Contact</label>${esc(k.email) || '–'}<br>${esc(k.telefoon)}</div>
     <div class="full"><label>Opmerking</label>${esc(k.opmerking) || '–'}</div></div>
@@ -992,7 +992,7 @@ document.addEventListener('click', run(async (e) => {
     await render(); return showFac(r[0].id);
   }
   if (d.facall) {
-    const open = behCache.filter((x) => !x.factuur_id).map((x) => x.id);
+    const open = behCache.filter((x) => !x.factuur_id && !x.betaald_op).map((x) => x.id);
     const r = await api('POST', '/facturen', { behandeling_ids: open });
     toast(`${r.length} factuur/facturen aangemaakt`); await render(); return showFac(r[0].id);
   }
@@ -1094,7 +1094,15 @@ document.addEventListener('change', run(async (e) => {
   if (t.id === 'fPer') { filt.per = t.value; return render(); }
   if (t.id === 'fSt') { filt.status = t.value; return render(); }
   if (t.id === 'fBet') { filt.bet = t.value; return render(); }
-  if (t.dataset.betvink) { $('#' + t.dataset.betvink + 'BetV').hidden = !t.checked; return; }
+  if (t.dataset.betvink) {
+    const p = t.dataset.betvink;
+    $('#' + p + 'BetV').hidden = !t.checked;
+    // Betaald (bijvoorbeeld via Tikkie): niet meer factureren
+    const fac = p === 'nb' ? $('#nbFac') : document.querySelector('.dlg-f [data-mkfac]');
+    if (fac) fac.hidden = t.checked;
+    if (p === 'nb') $('[data-act=saveBeh]')?.classList.toggle('ghost', !t.checked);
+    return;
+  }
   if (t.id === 'm_provider') {
     const p = META.mailproviders[t.value];
     if (p) { if (p.host) $('#m_host').value = p.host; $('#m_port').value = p.port; $('#m_secure').checked = p.secure; $('#m_tip').textContent = p.tip; }

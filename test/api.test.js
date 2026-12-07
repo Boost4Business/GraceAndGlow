@@ -424,6 +424,7 @@ test('betaald-vinkje bij behandeling zonder factuur (Tikkie), filter en kasstels
   const f = (await api('POST', '/api/facturen', { behandeling_ids: [b2.id], datum: '2028-03-30' })).body[0];
   assert.ok(f.id);
   assert.equal((await api('PUT', `/api/behandelingen/${b2.id}`, { betaald: true })).body.betaald_op, null);
+  assert.equal((await api('POST', '/api/facturen', { behandeling_ids: [b1.id] })).status, 409, 'betaald = niet meer factureren');
   await api('PUT', '/api/instellingen', { btw_regeling: 'KOR' });
 });
 

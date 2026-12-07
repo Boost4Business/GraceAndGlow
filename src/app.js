@@ -549,7 +549,7 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
     if (b.factureren && !magModule(req, 'facturen')) fout(403, 'Factureren staat voor jou niet aan');
     const ids = maakBehandelingen(datum, b.klant_id, b.regels);
     let facturen = [];
-    if (b.factureren) facturen = maakFacturenVoor(ids, datum);
+    if (b.factureren && !b.betaald) facturen = maakFacturenVoor(ids, datum);
     else if (b.betaald) ids.forEach((id) => zetBetaald(id, { betaald: true, ...b.betaald }, datum));
     res.status(201).json({ behandelingen: ids.map((id) => db.prepare(`${behSql} WHERE b.id = ?`).get(id)), facturen });
   }));
@@ -705,6 +705,7 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
     return transactie(db, () => {
       const rows = behIds.map((id) => db.prepare('SELECT * FROM behandelingen WHERE id = ?').get(id) || fout(400, 'Onbekende behandeling'));
       if (rows.some((r) => r.factuur_id)) fout(409, 'Een of meer behandelingen zijn al gefactureerd');
+      if (rows.some((r) => r.betaald_op)) fout(409, 'Een of meer behandelingen zijn al betaald en worden niet meer gefactureerd');
       if (new Set(rows.map((r) => r.klant_id)).size > 1) fout(400, 'Behandelingen moeten van dezelfde klant zijn');
       // Eén factuur per onderdeel (handelsnaam)
       const perOnd = {};
