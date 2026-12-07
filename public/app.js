@@ -4,10 +4,10 @@ const $ = (s, el = document) => el.querySelector(s);
 const root = $('#root');
 const dlg = $('#dlg');
 
-const NAV = [['dashboard', 'Dashboard'], ['behandelingen', 'Behandelingen'], ['klanten', 'Klanten'], ['facturen', 'Facturen'],
+const NAV = [['dashboard', 'Dashboard'], ['agenda', 'Agenda'], ['behandelingen', 'Behandelingen'], ['klanten', 'Klanten'], ['facturen', 'Facturen'],
   ['uitgaven', 'Uitgaven'], ['assortiment', 'Assortiment'], ['instellingen', 'Instellingen']];
-const TABS = [['dashboard', 'Overzicht'], ['behandelingen', 'Behandelingen'], ['klanten', 'Klanten'], ['facturen', 'Facturen']];
-const MEER = ['uitgaven', 'assortiment', 'instellingen'];
+const TABS = [['dashboard', 'Overzicht'], ['agenda', 'Agenda'], ['behandelingen', 'Behandelingen'], ['klanten', 'Klanten']];
+const MEER = ['facturen', 'uitgaven', 'assortiment', 'instellingen'];
 const PRODUCT = 'B4B Praktijk';
 let MERK = [{ naam: PRODUCT, ondertitel: '' }];
 const merkNamen = () => MERK.map((m) => m.naam);
@@ -163,6 +163,30 @@ const VIEWS = {
     <div class="card" style="margin-top:16px"><div class="head" style="margin:0 0 8px"><h2>Recente behandelingen</h2><a href="#behandelingen" class="more">Alle behandelingen</a></div>${behTable(recent, { actie: false })}</div>`;
   },
 
+  async agenda() {
+    const ma = pd(agWeek), zo = pd(agWeek); zo.setDate(zo.getDate() + 6);
+    const L = await api('GET', '/afspraken?' + qs({ van: agWeek, tot: iso(zo) }));
+    afsCache = L;
+    const dagen = [...Array(7)].map((_, i) => { const d = pd(agWeek); d.setDate(d.getDate() + i); return iso(d); });
+    const actief = L.filter((a) => a.status !== 'geannuleerd');
+    const uren = actief.reduce((s, a) => s + (tMin(a.eind) - tMin(a.begin)) / 60, 0);
+    const vanU = Math.min(AG_VAN, ...L.map((a) => Math.floor(tMin(a.begin) / 60)));
+    const totU = Math.max(AG_TOT, ...L.map((a) => Math.ceil(tMin(a.eind) / 60)));
+    const titel = `${ma.getDate()} ${ma.getMonth() !== zo.getMonth() ? MAANDEN[ma.getMonth()] + ' ' : ''}– ${zo.getDate()} ${MAANDEN[zo.getMonth()]} ${zo.getFullYear()}`;
+    const blok = (a, lane) => `<button class="afs t-${esc(a.diensten[0]?.onderdeel || '')} st-${a.status}" data-afs="${a.id}" style="top:${(tMin(a.begin) - vanU * 60) * AG_PX / 60}px;height:${Math.max(18, (tMin(a.eind) - tMin(a.begin)) * AG_PX / 60 - 2)}px;left:calc(${lane.i} * 100% / ${lane.n});width:calc(100% / ${lane.n} - 3px)" title="${esc(`${a.begin}–${a.eind} ${a.klant_naam}: ${a.diensten.map((x) => x.naam).join(', ')}`)}">
+      <b>${a.begin} ${esc(a.klant_naam)}</b><span>${esc(a.diensten.map((x) => x.naam).join(', '))}</span>${afsIcoon(a)}</button>`;
+    const grid = `<div class="wk" style="--uren:${totU - vanU};--px:${AG_PX}px"><div class="wk-k"></div>${dagen.map((d) => `<div class="wk-k${d === vandaag() ? ' nu' : ''}"><span>${DAGKORT[pd(d).getDay()]}</span> <b>${pd(d).getDate()}</b></div>`).join('')}
+      <div class="wk-t">${[...Array(totU - vanU)].map((_, i) => `<span>${String(vanU + i).padStart(2, '0')}:00</span>`).join('')}</div>
+      ${dagen.map((d) => { const A = L.filter((a) => a.datum === d); const lanes = banen(A); return `<div class="wk-dag${d === vandaag() ? ' nu' : ''}" data-slot="${d}" data-van="${vanU}">${A.map((a) => blok(a, lanes.get(a.id))).join('')}</div>`; }).join('')}</div>`;
+    const lijst = `<div class="wl">${dagen.map((d) => { const A = L.filter((a) => a.datum === d); return `<div class="wl-dag${d === vandaag() ? ' nu' : ''}"><div class="wl-k"><b>${DAGLANG[pd(d).getDay()]} ${pd(d).getDate()} ${MAANDEN[pd(d).getMonth()]}</b><button class="btn sm ghost" data-newafs="${d}" aria-label="Afspraak op ${DAGLANG[pd(d).getDay()]} plannen">+</button></div>
+      ${A.length ? A.map((a) => `<button class="wl-a t-${esc(a.diensten[0]?.onderdeel || '')} st-${a.status}" data-afs="${a.id}"><span class="tijd">${a.begin}<br>${a.eind}</span><span><b>${esc(a.klant_naam)}</b><br>${esc(a.diensten.map((x) => x.naam).join(', '))}</span>${afsIcoon(a)}</button>`).join('') : '<p class="leeg">Geen afspraken</p>'}</div>`; }).join('')}</div>`;
+    return `<div class="head"><div><h1>Agenda</h1><p>Week ${weekNr(ma)} · ${titel} · ${actief.length} afspraken${actief.length ? `, ${nl(Math.round(uren * 4) / 4)} uur` : ''}</p></div>
+      <div class="row-actions nowrap"><div class="seg" role="group" aria-label="Week"><button data-wk="-1" aria-label="Vorige week">‹<span class="lg"> Vorige</span></button><button data-wk="0" class="${agWeek === maandag(new Date()) ? 'on' : ''}">Deze week</button><button data-wk="1" aria-label="Volgende week"><span class="lg">Volgende </span>›</button></div>
+      <button class="btn" data-act="newAfs">+ Nieuwe afspraak</button></div></div>
+      <div class="card ag">${grid}${lijst}</div>
+      <p class="note"><span class="lg">Klik in de agenda op een tijd om daar een afspraak te plannen.</span><span class="sm">Tik op + bij een dag om daar een afspraak te plannen.</span> ${META.mail ? 'Na het opslaan kun je de klant een bevestiging mailen met een agenda-uitnodiging.' : 'Stel bij Instellingen → E-mail je mail in om klanten een bevestiging te mailen.'}</p>`;
+  },
+
   async behandelingen() {
     const L = await api('GET', '/behandelingen?' + qs({ ...periode(), onderdeel: filt.onderdeel, q: filt.q }));
     behCache = L;
@@ -244,7 +268,7 @@ const VIEWS = {
 };
 let instTab = 'bedrijf', gebrCache = [];
 const importKaart = () => `<div class="card" style="margin-bottom:16px"><h2>Importeren uit Excel</h2>
-  <p class="note" style="margin-top:0">Lees het spreadsheet in (tabbladen Klanten, Behandelingen, Uitgaven, Assortiment en Instellingen). Je ziet eerst wat er wordt ingelezen. Bij bevestigen worden klanten, behandelingen, facturen, uitgaven en het assortiment <b>overschreven</b>; vlak daarvoor maakt de app een back-up. Gebruikers en mailinstellingen blijven staan.</p>
+  <p class="note" style="margin-top:0">Lees het spreadsheet in (tabbladen Klanten, Behandelingen, Uitgaven, Assortiment en Instellingen). Je ziet eerst wat er wordt ingelezen. Bij bevestigen worden klanten, behandelingen, facturen, uitgaven, het assortiment en de agenda <b>overschreven</b>; vlak daarvoor maakt de app een back-up. Gebruikers en mailinstellingen blijven staan.</p>
   <div class="row-actions"><input type="file" id="impBestand" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" style="max-width:380px"><button class="btn ghost" data-act="impVoorbeeld">Bekijk wat er wordt ingelezen</button></div></div>`;
 async function importStuur(bevestig) {
   const f = $('#impBestand')?.files?.[0] || importStuur.bestand;
@@ -409,6 +433,127 @@ function showBeh(id) {
   `<button class="btn ghost danger" data-delbeh="${id}">Verwijderen</button>${b.factuur_id ? '' : `<button class="btn ghost" data-mkfac="${b.id}">Factureren</button>`}<button class="btn" data-savebeh="${id}">Opslaan</button>`);
 }
 
+// ---------- agenda ----------
+const AG_VAN = 8, AG_TOT = 21, AG_PX = 48;
+const DAGKORT = ['zo', 'ma', 'di', 'wo', 'do', 'vr', 'za'];
+const DAGLANG = ['zondag', 'maandag', 'dinsdag', 'woensdag', 'donderdag', 'vrijdag', 'zaterdag'];
+const tMin = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+const mTijd = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+const maandag = (d) => { const x = new Date(d.getFullYear(), d.getMonth(), d.getDate()); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return iso(x); };
+const weekNr = (d) => { const t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())); t.setUTCDate(t.getUTCDate() + 4 - (t.getUTCDay() || 7)); return Math.ceil(((t - Date.UTC(t.getUTCFullYear(), 0, 1)) / 864e5 + 1) / 7); };
+const datumLang = (s) => `${DAGLANG[pd(s).getDay()]} ${pd(s).getDate()} ${MAANDEN[pd(s).getMonth()]} ${pd(s).getFullYear()}`;
+const TIJDEN = [...Array(4 * 18)].map((_, i) => mTijd(6 * 60 + i * 15)); // 06:00 – 23:45
+const afsIcoon = (a) => (a.status === 'afgerond' ? '<i class="ic" title="Afgerond">✓</i>' : a.status === 'geannuleerd' ? '<i class="ic" title="Geannuleerd">×</i>' : a.bevestigd_op ? '<i class="ic" title="Bevestiging gemaild">✉</i>' : '');
+let agWeek = maandag(new Date()), afsCache = [];
+// Overlappende afspraken naast elkaar zetten
+function banen(A) {
+  const uit = new Map(), groepen = [];
+  [...A].sort((a, b) => a.begin.localeCompare(b.begin)).forEach((a) => {
+    let g = groepen.find((x) => x.eind > a.begin);
+    if (!g) { g = { eind: a.eind, banen: [] }; groepen.push(g); }
+    let i = g.banen.findIndex((e) => e <= a.begin);
+    if (i < 0) { i = g.banen.length; g.banen.push(a.eind); } else g.banen[i] = a.eind;
+    if (a.eind > g.eind) g.eind = a.eind;
+    uit.set(a.id, { i, g });
+  });
+  uit.forEach((v, k) => uit.set(k, { i: v.i, n: v.g.banen.length }));
+  return uit;
+}
+
+// Afspraak plannen of wijzigen
+let afs = null; // concept: {id?, datum, begin, eind, eindHand, klant_id, diensten: [id], opmerking, mailen}
+async function afsForm(start = {}) {
+  [dKlanten, dDiensten] = await Promise.all([api('GET', '/klanten'), api('GET', '/diensten')]);
+  if (!dDiensten.some((d) => d.actief)) return toast('Voeg eerst een dienst toe in het assortiment');
+  afs = { datum: vandaag(), begin: '10:00', klant_id: '', diensten: [dDiensten.find((d) => d.actief).id], opmerking: '', eindHand: false, ...start };
+  if (afs.id && afs.eind) afs.eindHand = afs.eind !== afsEind();
+  if (!afs.eind) afs.eind = afsEind();
+  if (afs.mailen === undefined) afs.mailen = !afs.id && afsKanMailen();
+  tekenAfsForm();
+}
+const afsKanMailen = () => !!(META.mail && dKlanten.find((k) => k.id === +afs.klant_id)?.email);
+function afsEind() {
+  const uren = afs.diensten.reduce((s, id) => s + (dDiensten.find((d) => d.id === +id)?.duur || 0), 0);
+  return mTijd(Math.min(tMin(afs.begin) + Math.max(15, Math.ceil(uren * 4 - 1e-9) * 15), 23 * 60 + 45));
+}
+function tekenAfsForm() {
+  const kies = (d) => dDiensten.filter((x) => x.actief || +d === x.id);
+  const kl = dKlanten.find((k) => k.id === +afs.klant_id);
+  openDlg(afs.id ? 'Afspraak wijzigen' : 'Nieuwe afspraak', `<div class="form">
+    <div class="full"><label for="afD">Datum</label><input type="date" id="afD" value="${afs.datum}"></div>
+    <div><label for="afB">Begintijd</label><select id="afB">${opts(TIJDEN, afs.begin)}</select></div>
+    <div><label for="afE">Eindtijd</label><select id="afE">${opts(TIJDEN.filter((t) => t > afs.begin), afs.eind)}</select></div>
+    <div class="full"><label for="afK">Klant</label><select id="afK"><option value="">Kies een klant…</option>${dKlanten.map((k) => `<option value="${k.id}" ${k.id === +afs.klant_id ? 'selected' : ''}>${esc(k.voornaam + ' ' + k.achternaam)} (${k.nummer})</option>`).join('')}</select>
+      <a href="#" data-act="afsKlant" style="color:var(--berry);font-size:14px">+ nieuwe klant</a></div></div>
+    <h3 style="margin:18px 0 8px;font-size:16px">Diensten</h3>
+    <div id="afL">${afs.diensten.map((id, i) => `<div class="arow"><select id="afS${i}" data-afd="${i}" aria-label="Dienst ${i + 1}">${META.onderdelen.map((o) => `<optgroup label="${o}">${kies(id).filter((a) => a.onderdeel === o).map((a) => `<option value="${a.id}" ${a.id === +id ? 'selected' : ''}>${esc(a.naam)} (${nl(a.duur)} uur)</option>`).join('')}</optgroup>`).join('')}</select>
+      <button class="x" data-afrm="${i}" aria-label="Dienst verwijderen">×</button></div>`).join('')}</div>
+    <button class="btn sm ghost" data-act="afsAdd" style="margin-top:4px">+ Dienst toevoegen</button>
+    <div class="form" style="margin-top:14px"><div class="full"><label for="afO">Opmerking (alleen voor jezelf)</label><textarea id="afO" rows="2">${esc(afs.opmerking)}</textarea></div>
+    ${afs.id ? '' : `<div class="full"><label class="chk"><input type="checkbox" id="afM" ${afs.mailen ? 'checked' : ''} ${afsKanMailen() ? '' : 'disabled'}> Bevestiging mailen naar de klant</label>
+      <p class="note" style="margin:4px 0 0">${!META.mail ? 'Mailen is nog niet ingesteld (Instellingen → E-mail).' : kl && !kl.email ? 'Van deze klant is geen e-mailadres bekend.' : 'Je ziet de mail eerst, zodat je de tekst nog kunt aanpassen.'}</p></div>`}</div>`,
+  `<button class="btn ghost" data-close>Annuleren</button><button class="btn" data-act="afsOpslaan">Opslaan</button>`);
+}
+function afsLees() {
+  if (!$('#afD')) return;
+  afs.datum = v('afD'); afs.begin = v('afB'); afs.eind = v('afE') || afs.eind; afs.klant_id = v('afK'); afs.opmerking = $('#afO').value;
+  afs.diensten = [...document.querySelectorAll('[data-afd]')].map((s) => +s.value);
+  if ($('#afM')) afs.mailen = $('#afM').checked;
+}
+async function afsOpslaan() {
+  afsLees();
+  if (!afs.klant_id) return toast('Kies een klant');
+  const body = { datum: afs.datum, begin: afs.begin, eind: afs.eind, klant_id: +afs.klant_id, diensten: afs.diensten, opmerking: afs.opmerking };
+  const r = afs.id ? await api('PUT', '/afspraken/' + afs.id, body) : await api('POST', '/afspraken', body);
+  const mailen = !afs.id && afs.mailen;
+  agWeek = maandag(pd(r.datum));
+  if (location.hash !== '#agenda') location.hash = 'agenda'; else await render();
+  if (r.overlap.length) toast(`Let op: overlapt met ${r.overlap.map((o) => `${o.begin} ${o.klant_naam}`).join(', ')}`);
+  else toast('Afspraak opgeslagen');
+  if (mailen) return afsMail(r.id, 'bevestiging');
+  if (r.verzet && META.mail && r.klant_email) return afsMail(r.id, 'bevestiging', 'De afspraak is verzet. Wil je de klant een nieuwe bevestiging sturen?');
+  closeDlg(); return showAfs(r.id);
+}
+async function showAfs(id) {
+  const a = await api('GET', '/afspraken/' + id);
+  const ond = [...new Set(a.diensten.map((d) => d.onderdeel))];
+  const st = { gepland: a.bevestigd_op ? `<span class="tag st-betaald">bevestigd ${dnl(a.bevestigd_op.slice(0, 10))}</span>` : '<span class="tag st-open">nog niet bevestigd</span>', afgerond: '<span class="tag st-betaald">afgerond</span>', geannuleerd: '<span class="tag st-verzonden">geannuleerd</span>' }[a.status];
+  const kanMail = META.mail && a.klant_email;
+  const foot = {
+    gepland: `<button class="btn ghost danger" data-afsdel="${a.id}">Verwijderen</button><button class="btn ghost" data-afsann="${a.id}">Afspraak annuleren</button><button class="btn ghost" data-afsedit="${a.id}">Wijzigen</button>
+      ${kanMail ? `<button class="btn ghost" data-afsmail="${a.id}">${a.bevestigd_op ? 'Opnieuw bevestigen' : 'Bevestiging mailen'}</button>` : ''}<button class="btn" data-afsrond="${a.id}">Afronden</button>`,
+    geannuleerd: `<button class="btn ghost danger" data-afsdel="${a.id}">Verwijderen</button><button class="btn ghost" data-afsterug="${a.id}">Toch laten doorgaan</button>${kanMail ? `<button class="btn" data-afsannmail="${a.id}">Annulering mailen</button>` : ''}`,
+    afgerond: `<button class="btn ghost danger" data-afsdel="${a.id}">Uit agenda verwijderen</button><button class="btn" data-go="behandelingen">Naar behandelingen</button>`,
+  }[a.status];
+  openDlg(`Afspraak ${esc(a.klant_naam)}`, `<p class="sub">${ond.map(tag).join(' ')} <a href="#" data-klant="${a.klant_id}">${esc(a.klant_naam)}</a> · ${st}</p>
+    <dl class="info"><dt>Datum</dt><dd>${datumLang(a.datum)}</dd><dt>Tijd</dt><dd>${a.begin} – ${a.eind} uur</dd><dt>Diensten</dt><dd>${a.diensten.map((d) => esc(d.naam)).join('<br>')}</dd>
+    <dt>Contact</dt><dd>${esc(a.klant_email) || 'geen e-mailadres'}${a.klant_telefoon ? '<br>' + esc(a.klant_telefoon) : ''}</dd>${a.opmerking ? `<dt>Opmerking</dt><dd>${esc(a.opmerking)}</dd>` : ''}</dl>
+    ${a.overlap.length && a.status === 'gepland' ? `<p class="note warn">Let op: overlapt met ${a.overlap.map((o) => `${o.begin}–${o.eind} ${esc(o.klant_naam)}`).join(', ')}.</p>` : ''}
+    ${a.status === 'gepland' ? '<p class="note">Na de behandeling: <b>Afronden</b> zet de afspraak om in behandelingen tegen de prijs van die dag, eventueel meteen met factuur.</p>' : ''}
+    ${a.status === 'gepland' && !META.mail ? '<p class="note">Stel bij Instellingen → E-mail je mail in om een bevestiging te kunnen sturen.</p>' : ''}`, foot);
+}
+async function afsMail(id, soort, intro = '') {
+  const m = await api('GET', `/afspraken/${id}/mailtekst?soort=${soort}`);
+  openDlg(soort === 'annulering' ? 'Annulering mailen' : 'Bevestiging mailen', `${intro ? `<p>${esc(intro)}</p>` : ''}<div class="form"><div class="full"><label for="amA">Aan</label><input id="amA" type="email" value="${esc(m.aan)}"></div>
+    <div class="full"><label for="amO">Onderwerp</label><input id="amO" value="${esc(m.onderwerp)}"></div>
+    <div class="full"><label for="amT">Bericht</label><textarea id="amT" rows="13">${esc(m.tekst)}</textarea></div></div>
+    <p class="note">${soort === 'annulering' ? 'Met bijlage die de afspraak uit de agenda van de klant haalt.' : 'Met een agenda-uitnodiging als bijlage, zodat de klant de afspraak met één tik in de eigen agenda zet.'} De mail gaat vanaf je eigen mailadres.</p>`,
+  `<button class="btn ghost" data-afsview="${id}">Niet versturen</button><button class="btn" data-afsstuur="${id}" data-soort="${soort}">Versturen</button>`);
+}
+async function afsRond(id) {
+  const a = await api('GET', '/afspraken/' + id);
+  const alle = await api('GET', '/diensten');
+  dDiensten = alle.filter((d) => d.actief || a.diensten.some((x) => x.dienst_id === d.id));
+  dprijzen = await api('GET', '/diensten/prijzen-op/' + a.datum);
+  draft = a.diensten.filter((x) => dDiensten.some((d) => d.id === x.dienst_id)).map((x) => line(x.dienst_id));
+  if (!draft.length) draft = [line(dDiensten[0].id)];
+  openDlg('Afspraak afronden', `<p class="sub"><b>${esc(a.klant_naam)}</b> · ${datumLang(a.datum)} · ${a.begin} uur</p>
+    <p class="note" style="margin-top:0">Dit wordt vastgelegd als behandeling(en) tegen de prijs van ${dnl(a.datum)}. Pas aan wat anders ging dan gepland.</p>
+    <div id="lines"></div><button class="btn sm ghost" data-act="addLine" style="margin-top:8px">+ Dienst toevoegen</button><p class="note" id="nbTot"></p>`,
+  `<button class="btn ghost" data-afsview="${a.id}">Terug</button><button class="btn ghost" data-afsklaar="${a.id}">Afronden</button><button class="btn" data-afsklaar="${a.id}" data-metfac="1">Afronden en factureren</button>`);
+  drawLines();
+}
+
 // Factuur
 async function showFac(id) {
   const f = await api('GET', '/facturen/' + id);
@@ -431,7 +576,9 @@ async function mailFac(id) {
 
 // Klant
 async function showKlant(id) {
-  const [k, B, F] = await Promise.all([api('GET', '/klanten/' + id), api('GET', '/behandelingen?klant=' + id), api('GET', '/facturen?klant=' + id)]);
+  const [k, B, F, A] = await Promise.all([api('GET', '/klanten/' + id), api('GET', '/behandelingen?klant=' + id), api('GET', '/facturen?klant=' + id),
+    api('GET', `/afspraken?klant=${id}&van=${vandaag()}&tot=2999-12-31`)]);
+  const komend = A.filter((a) => a.status === 'gepland');
   behCache = B;
   const open = B.filter((b) => !b.factuur_id);
   openDlg(esc(k.voornaam + ' ' + k.achternaam), `<div class="form"><div><label>Klantnummer</label>${k.nummer}</div><div><label>Geboortedatum</label>${dnl(k.geboortedatum)}</div>
@@ -439,8 +586,9 @@ async function showKlant(id) {
     <div class="full"><label>Opmerking</label>${esc(k.opmerking) || '–'}</div></div>
     <div class="kpis" style="margin-top:16px"><div class="kpi"><span>Behandelingen</span><b>${B.length}</b></div><div class="kpi"><span>Totaal besteed</span><b>${eur0(k.besteed)}</b></div><div class="kpi"><span>Facturen</span><b>${F.length}</b></div></div>
     ${open.length > 1 ? `<p><button class="btn sm ghost" data-facall="${k.id}">Alle ${open.length} open behandelingen factureren</button></p>` : ''}
+    ${komend.length ? `<h3 class="sec">Komende afspraken</h3><div class="wl-klant">${komend.map((a) => `<a href="#" data-afs="${a.id}">${datumLang(a.datum)}, ${a.begin} uur · ${esc(a.diensten.map((x) => x.naam).join(', '))}</a>`).join('')}</div>` : ''}
     <h3 class="sec">Behandelingen</h3>${behTable(B, { klant: false })}`,
-  `<button class="btn ghost danger" data-delklant="${k.id}">Verwijderen</button><button class="btn ghost" data-editklant="${k.id}">Gegevens wijzigen</button><button class="btn" data-newbehklant="${k.id}">Nieuwe behandeling</button>`);
+  `<button class="btn ghost danger" data-delklant="${k.id}">Verwijderen</button><button class="btn ghost" data-editklant="${k.id}">Gegevens wijzigen</button><button class="btn ghost" data-newafsklant="${k.id}">Afspraak plannen</button><button class="btn" data-newbehklant="${k.id}">Nieuwe behandeling</button>`);
 }
 async function klantForm(id, terug) {
   const k = id ? await api('GET', '/klanten/' + id) : {};
@@ -457,6 +605,7 @@ async function saveKlant(id, terug) {
   const k = id ? await api('PUT', '/klanten/' + id, body) : await api('POST', '/klanten', body);
   toast('Klant opgeslagen');
   if (terug === 'beh') { closeDlg(); return newBeh(k.id); }
+  if (terug === 'afs' && afs) { closeDlg(); return afsForm({ ...afs, klant_id: k.id, mailen: undefined }); }
   await render();
   showKlant(k.id);
 }
@@ -551,12 +700,46 @@ async function reloadDienst(id) { dienstCache = await api('GET', '/diensten'); r
 
 // ---------- events ----------
 document.addEventListener('click', run(async (e) => {
-  const t = e.target.closest('[data-act],[data-close],[data-ond],[data-klant],[data-fac],[data-mkfac],[data-beh],[data-itab],[data-go],[data-gebr],[data-savegebr],[data-pay],[data-unpay],[data-sent],[data-mail],[data-sendmail],[data-delfac],[data-rm],[data-savebeh],[data-delbeh],[data-editklant],[data-saveklant],[data-delklant],[data-newbehklant],[data-facall],[data-edituit],[data-saveuit],[data-deluit],[data-prijs],[data-addprijs],[data-delprijs],[data-editdienst],[data-savedienst]');
+  const t = e.target.closest('[data-act],[data-close],[data-ond],[data-klant],[data-fac],[data-mkfac],[data-beh],[data-itab],[data-go],[data-gebr],[data-savegebr],[data-pay],[data-unpay],[data-sent],[data-mail],[data-sendmail],[data-delfac],[data-rm],[data-savebeh],[data-delbeh],[data-editklant],[data-saveklant],[data-delklant],[data-newbehklant],[data-facall],[data-edituit],[data-saveuit],[data-deluit],[data-prijs],[data-addprijs],[data-delprijs],[data-editdienst],[data-savedienst],[data-wk],[data-afs],[data-newafs],[data-afsdel],[data-afsann],[data-afsedit],[data-afsmail],[data-afsrond],[data-afsterug],[data-afsannmail],[data-afsview],[data-afsstuur],[data-afsklaar],[data-afrm],[data-newafsklant]');
   if (!t) return;
   if (e.target.closest('input,select,textarea,label')) return;
   const d = t.dataset;
   if (t.tagName === 'A' && !t.getAttribute('href')?.startsWith('/')) e.preventDefault();
   if ('close' in d) return closeDlg();
+  if (d.wk !== undefined) { const x = pd(agWeek); x.setDate(x.getDate() + 7 * +d.wk); agWeek = +d.wk ? iso(x) : maandag(new Date()); return render(); }
+  if (d.afsklaar) {
+    if (draft.some((l) => !l.prijs && l.prijs !== 0)) return toast('Vul de prijzen in');
+    t.disabled = true;
+    try {
+      const r = await api('POST', `/afspraken/${d.afsklaar}/afronden`, { regels: draft, factureren: !!d.metfac });
+      closeDlg(); await render();
+      if (r.facturen.length) return showFac(r.facturen[0].id);
+      return toast(`Afgerond: ${r.behandelingen.length} behandeling(en) vastgelegd`);
+    } finally { t.disabled = false; }
+  }
+  if (d.afs) return showAfs(+d.afs);
+  if (d.newafs) return afsForm({ datum: d.newafs });
+  if (d.newafsklant) { closeDlg(); return afsForm({ klant_id: +d.newafsklant }); }
+  if (d.afsview) return showAfs(+d.afsview);
+  if (d.afsedit) { const a = await api('GET', '/afspraken/' + d.afsedit); return afsForm({ id: a.id, datum: a.datum, begin: a.begin, eind: a.eind, klant_id: a.klant_id, diensten: a.diensten.map((x) => x.dienst_id), opmerking: a.opmerking }); }
+  if (d.afsmail) return afsMail(+d.afsmail, 'bevestiging');
+  if (d.afsannmail) return afsMail(+d.afsannmail, 'annulering');
+  if (d.afsrond) return afsRond(+d.afsrond);
+  if (d.afsterug) { await api('POST', `/afspraken/${d.afsterug}/terugzetten`); toast('Afspraak gaat toch door'); await render(); return showAfs(+d.afsterug); }
+  if (d.afsann) {
+    if (t.dataset.zeker !== '1') { t.dataset.zeker = '1'; t.textContent = 'Zeker annuleren?'; return; }
+    const a = await api('POST', `/afspraken/${d.afsann}/annuleren`); await render();
+    if (META.mail && a.klant_email) return afsMail(a.id, 'annulering', 'De afspraak is geannuleerd. Wil je de klant dat laten weten?');
+    toast('Afspraak geannuleerd'); return showAfs(a.id);
+  }
+  if (d.afsdel) { if (t.dataset.zeker !== '1') { t.dataset.zeker = '1'; t.textContent = 'Zeker weten?'; return; } await api('DELETE', '/afspraken/' + d.afsdel); closeDlg(); toast('Afspraak verwijderd'); return render(); }
+  if (d.afsstuur) {
+    t.disabled = true;
+    try { await api('POST', `/afspraken/${d.afsstuur}/mail`, { soort: d.soort, aan: v('amA'), onderwerp: v('amO'), tekst: $('#amT').value }); }
+    finally { t.disabled = false; }
+    toast(d.soort === 'annulering' ? 'Annulering verstuurd' : 'Bevestiging verstuurd naar ' + v('amA')); await render(); return showAfs(+d.afsstuur);
+  }
+  if (d.afrm) { afsLees(); afs.diensten.splice(+d.afrm, 1); if (!afs.diensten.length) afs.diensten = [dDiensten.find((x) => x.actief).id]; if (!afs.eindHand) afs.eind = afsEind(); return tekenAfsForm(); }
   if (d.ond) { filt.onderdeel = d.ond; return render(); }
   if (d.klant) return showKlant(+d.klant);
   if (d.fac) return showFac(+d.fac);
@@ -607,6 +790,10 @@ document.addEventListener('click', run(async (e) => {
   if ('savedienst' in d) return saveDienst(d.savedienst ? +d.savedienst : null);
   switch (d.act) {
     case 'newBeh': return newBeh();
+    case 'newAfs': return afsForm({ datum: agWeek > vandaag() ? agWeek : vandaag() });
+    case 'afsOpslaan': return afsOpslaan();
+    case 'afsAdd': afsLees(); afs.diensten.push(dDiensten.find((x) => x.actief).id); if (!afs.eindHand) afs.eind = afsEind(); return tekenAfsForm();
+    case 'afsKlant': afsLees(); return klantForm(null, 'afs');
     case 'meer': return meer();
     case 'newGebr': return gebrForm(null);
     case 'impVoorbeeld': return importVoorbeeld();
@@ -643,6 +830,15 @@ document.addEventListener('click', run(async (e) => {
   }
 }));
 
+// Klik op een lege plek in de weekagenda: nieuwe afspraak op die dag en tijd (per kwartier)
+document.addEventListener('click', run(async (e) => {
+  const kol = e.target.closest('[data-slot]');
+  if (!kol || e.target.closest('[data-afs]')) return;
+  const y = e.clientY - kol.getBoundingClientRect().top;
+  const m = Number(kol.dataset.van) * 60 + Math.floor(y / (AG_PX / 4)) * 15;
+  return afsForm({ datum: kol.dataset.slot, begin: mTijd(Math.max(6 * 60, Math.min(m, 23 * 60))) });
+}));
+
 document.addEventListener('change', run(async (e) => {
   const t = e.target;
   if (t.id === 'fOnd') { filt.onderdeel = t.value; return render(); }
@@ -656,6 +852,16 @@ document.addEventListener('change', run(async (e) => {
   if (t.id === 'm_from' && !$('#m_user').value) { $('#m_user').value = t.value; return; }
   if (['pcA', 'pcO'].includes(t.id)) return procentVoorbeeld();
   if (t.id === 'npA' && v('npPct')) { $('#npP').value = metProcent(Number($('#npPct').dataset.basis), num(v('npPct')), Number(t.value)).toFixed(2).replace('.', ','); return; }
+  if (['afB', 'afE', 'afD', 'afK'].includes(t.id) || t.dataset.afd !== undefined) {
+    const oudKl = afs.klant_id, oudB = afs.begin;
+    afsLees();
+    if (t.id === 'afE') afs.eindHand = true;
+    if (t.id === 'afK' && $('#afM') && oudKl !== afs.klant_id) afs.mailen = afsKanMailen();
+    if (t.id === 'afB' && afs.eindHand) { const duur = tMin(afs.eind) - tMin(oudB); afs.eind = mTijd(Math.min(tMin(afs.begin) + Math.max(15, duur), 23 * 60 + 45)); }
+    else if (!afs.eindHand) afs.eind = afsEind();
+    if (t.id !== 'afD') tekenAfsForm();
+    return;
+  }
   if (t.id === 'fJaar') { filt.jaar = t.value; return render(); }
   if (t.id === 'nbDat' && t.value) {
     dprijzen = await api('GET', '/diensten/prijzen-op/' + t.value);

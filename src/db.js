@@ -85,6 +85,21 @@ CREATE TABLE IF NOT EXISTS gebruikers (
   actief INTEGER NOT NULL DEFAULT 1,
   aangemaakt TEXT NOT NULL DEFAULT (datetime('now'))
 );
+CREATE TABLE IF NOT EXISTS afspraken (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  klant_id INTEGER NOT NULL REFERENCES klanten(id),
+  datum TEXT NOT NULL,
+  begin TEXT NOT NULL,
+  eind TEXT NOT NULL,
+  diensten TEXT NOT NULL DEFAULT '[]',
+  opmerking TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'gepland' CHECK (status IN ('gepland', 'afgerond', 'geannuleerd')),
+  bevestigd_op TEXT,
+  geannuleerd_op TEXT,
+  volgnummer INTEGER NOT NULL DEFAULT 0,
+  aangemaakt TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_afs_datum ON afspraken(datum);
 CREATE INDEX IF NOT EXISTS idx_beh_datum ON behandelingen(datum);
 CREATE INDEX IF NOT EXISTS idx_beh_klant ON behandelingen(klant_id);
 CREATE INDEX IF NOT EXISTS idx_uit_datum ON uitgaven(datum);

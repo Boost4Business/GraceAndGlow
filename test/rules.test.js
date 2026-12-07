@@ -66,3 +66,20 @@ test('prijswijziging met percentage en afronding', () => {
   assert.equal(prijsMetProcent(40, 10, 0.5), 44);
   assert.equal(prijsMetProcent(19.99, 10, 0.1), 22);
 });
+
+test('agenda: eindtijd, tijdzone en agenda-uitnodiging', async () => {
+  const { eindTijd, naarUtc, maakIcs, overlapt } = await import('../src/agenda.js');
+  assert.equal(eindTijd('10:00', 1.5), '11:30');
+  assert.equal(eindTijd('10:00', 0.2), '10:15');
+  assert.equal(eindTijd('23:30', 2), '23:45');
+  assert.equal(naarUtc('2026-12-09', '10:00').toISOString(), '2026-12-09T09:00:00.000Z');
+  assert.equal(naarUtc('2026-07-01', '10:00').toISOString(), '2026-07-01T08:00:00.000Z');
+  assert.ok(overlapt({ begin: '10:00', eind: '11:00' }, { begin: '10:30', eind: '12:00' }));
+  assert.ok(!overlapt({ begin: '10:00', eind: '11:00' }, { begin: '11:00', eind: '12:00' }));
+  const ics = maakIcs({ id: 7, datum: '2026-12-09', begin: '10:00', eind: '12:00', titel: 'BiaB, kleur', locatie: 'Hoornblad 12' });
+  assert.match(ics, /DTSTART:20261209T090000Z/);
+  assert.match(ics, /UID:afspraak-7@b4b-praktijk/);
+  assert.match(ics, /SUMMARY:BiaB\\, kleur/);
+  assert.ok(ics.split('\r\n').every((r) => Buffer.byteLength(r) <= 75));
+  assert.match(maakIcs({ id: 7, datum: '2026-12-09', begin: '10:00', eind: '12:00', titel: 'x', annuleren: true }), /METHOD:CANCEL/);
+});

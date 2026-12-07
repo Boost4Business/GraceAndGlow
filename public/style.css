@@ -171,3 +171,36 @@ input[type=file]{min-height:44px;padding:8px 11px}
 .pw{position:relative;display:block}.pw input{padding-right:48px}
 .oog{position:absolute;right:3px;top:50%;transform:translateY(-50%);width:40px;height:38px;border:0;border-radius:8px;background:none;color:var(--mute);cursor:pointer;display:grid;place-items:center;padding:0}
 .oog:hover{color:var(--berry)}.oog:focus-visible{outline:3px solid var(--gold)}
+/* Agenda: weekrooster (laptop) en lijst per dag (telefoon) */
+.ag{padding:12px}
+.wk{display:grid;grid-template-columns:52px repeat(7,minmax(0,1fr));grid-template-rows:auto calc(var(--uren) * var(--px))}
+.wk-k{padding:6px 4px 8px;text-align:center;font-size:13px;color:var(--mute);border-bottom:1px solid var(--line)}
+.wk-k b{font:700 18px Outfit,sans-serif;color:var(--ink)}
+.wk-k.nu b{color:#fff;background:var(--berry);border-radius:99px;padding:0 8px}
+.wk-t{display:grid;grid-auto-rows:var(--px);font-size:12px;color:var(--mute)}
+.wk-t span{transform:translateY(-.6em);padding-right:6px;text-align:right}
+.wk-t span:first-child{transform:none}
+.wk-dag{position:relative;border-left:1px solid var(--line);cursor:copy;background-image:repeating-linear-gradient(to bottom,var(--line) 0 1px,transparent 1px var(--px))}
+.wk-dag.nu{background-color:var(--panel)}
+.afs{position:absolute;margin:1px 0 0 2px;border:0;border-left:3px solid currentColor;border-radius:6px;padding:2px 5px;text-align:left;font:12px/1.25 Inter,sans-serif;overflow:hidden;cursor:pointer;background:var(--blush);display:flex;flex-direction:column}
+.afs b,.afs span{color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600}
+.afs span{font-weight:400;color:var(--mute)}
+.afs .ic,.wl-a .ic{position:absolute;right:4px;top:2px;font-style:normal;font-size:12px;color:currentColor}
+.afs.st-afgerond,.wl-a.st-afgerond{opacity:.6}
+.afs.st-geannuleerd,.wl-a.st-geannuleerd{opacity:.55;background:transparent;outline:1px dashed var(--line)}
+.afs.st-geannuleerd b,.afs.st-geannuleerd span,.wl-a.st-geannuleerd b{text-decoration:line-through}
+.wl{display:none}
+.wl-dag{padding:10px 4px;border-bottom:1px solid var(--line)}
+.wl-dag.nu .wl-k b{color:var(--berry)}
+.wl-k{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px}
+.wl-k b::first-letter{text-transform:uppercase}
+.ag~.note .sm{display:none}
+.wl-k .btn{min-width:44px}
+.wl-a{position:relative;display:flex;gap:12px;width:100%;text-align:left;border:0;border-left:3px solid currentColor;border-radius:8px;background:var(--blush);padding:8px 26px 8px 10px;margin-bottom:6px;font:14px/1.35 Inter,sans-serif;cursor:pointer}
+.wl-a span{color:var(--ink)}
+.wl-a .tijd{font-weight:600;font-variant-numeric:tabular-nums;color:var(--mute)}
+.wl .leeg{margin:0;color:var(--mute);font-size:13px}
+.arow{display:grid;grid-template-columns:minmax(0,1fr) 44px;gap:8px;margin-bottom:8px}
+.note.warn{color:var(--warn)}
+.wl-klant{display:grid;gap:4px}.wl-klant a{color:var(--berry)}
+@media(max-width:760px){.seg [data-wk]{min-width:40px}.wk{display:none}.wl{display:block}.ag{padding:8px 12px}.seg .lg,.ag~.note .lg{display:none}.ag~.note .sm{display:inline}}

@@ -214,3 +214,41 @@ test('importeren uit Excel: eerst voorbeeld, dan back-up en overschrijven', asyn
   assert.equal(inst.kvk, '08172734'); assert.equal(inst.telefoon, '0612345678');
   assert.equal((await api('GET', '/api/gebruikers')).status, 200); // gebruikers blijven
 });
+
+test('agenda: plannen, overlap, verzetten, annuleren en afronden tot behandeling', async () => {
+  const k = (await api('POST', '/api/klanten', { voornaam: 'Katrien', achternaam: 'Duck', email: 'katrien@voorbeeld.nl' })).body;
+  const d = (await api('GET', '/api/diensten')).body.filter((x) => x.actief);
+  const a = await api('POST', '/api/afspraken', { datum: '2026-12-09', begin: '10:00', klant_id: k.id, diensten: [d[0].id] });
+  assert.equal(a.status, 201, JSON.stringify(a.body));
+  assert.equal(a.body.status, 'gepland');
+  assert.ok(a.body.eind > '10:00');
+  assert.deepEqual(a.body.overlap, []);
+  const b = (await api('POST', '/api/afspraken', { datum: '2026-12-09', begin: '10:15', eind: '11:00', klant_id: k.id, diensten: [d[0].id] })).body;
+  assert.equal(b.overlap.length, 1, 'overlap wordt gemeld maar opslaan mag');
+  assert.equal((await api('POST', '/api/afspraken', { datum: '2026-12-09', begin: '25:00', klant_id: k.id, diensten: [d[0].id] })).status, 400);
+  assert.equal((await api('POST', '/api/afspraken', { datum: '2026-12-09', begin: '12:00', eind: '11:00', klant_id: k.id, diensten: [d[0].id] })).status, 400);
+  const week = (await api('GET', '/api/afspraken?van=2026-12-07&tot=2026-12-13')).body;
+  assert.equal(week.length, 2);
+  // mailtekst met datum en handelsnaam
+  const m = (await api('GET', `/api/afspraken/${a.body.id}/mailtekst`)).body;
+  assert.equal(m.aan, 'katrien@voorbeeld.nl');
+  assert.match(m.tekst, /woensdag 9 december 2026/);
+  // verzetten verhoogt het volgnummer
+  const v = (await api('PUT', `/api/afspraken/${a.body.id}`, { datum: '2026-12-10', begin: '13:00', klant_id: k.id, diensten: [d[0].id] })).body;
+  assert.equal(v.volgnummer, 1);
+  // annuleren en verwijderen
+  assert.equal((await api('POST', `/api/afspraken/${b.id}/annuleren`)).body.status, 'geannuleerd');
+  assert.equal((await api('DELETE', `/api/afspraken/${b.id}`)).status, 200);
+  // afronden: behandeling tegen de prijs van die dag, met factuur
+  const r = await api('POST', `/api/afspraken/${a.body.id}/afronden`, { factureren: true });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.afspraak.status, 'afgerond');
+  assert.equal(r.body.behandelingen[0].datum, '2026-12-10');
+  assert.equal(r.body.behandelingen[0].prijs, d[0].huidige_prijs);
+  assert.equal(r.body.facturen.length, 1);
+  assert.equal((await api('POST', `/api/afspraken/${a.body.id}/afronden`)).status, 409);
+  // klant zonder behandelingen maar met afspraak kan gewoon weg
+  const k2 = (await api('POST', '/api/klanten', { voornaam: 'Guus' })).body;
+  await api('POST', '/api/afspraken', { datum: '2026-12-11', begin: '09:00', klant_id: k2.id, diensten: [d[0].id] });
+  assert.equal((await api('DELETE', `/api/klanten/${k2.id}`)).body.verwijderd, true);
+});

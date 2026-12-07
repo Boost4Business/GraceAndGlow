@@ -14,6 +14,7 @@ import { factuurPdf } from './pdf.js';
 import { hashWachtwoord, controleerWachtwoord, MIN_LENGTE } from './wachtwoord.js';
 import { leesExcel, overschrijf } from './import.js';
 import { backupMiddleware } from './backup.js';
+import { isTijd, eindTijd, maakIcs, mailTekst } from './agenda.js';
 import { mailConfig, mailIngesteld, verstuurMail, mailFoutTekst, MAILPROVIDERS } from './mail.js';
 
 /** Productnaam van de app; de handelsnamen van de klant komen uit Instellingen. */
@@ -284,9 +285,14 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
     if (heeft) {
       db.prepare(`UPDATE klanten SET voornaam = 'Verwijderde', achternaam = 'klant', straat = '', huisnummer = '', postcode = '',
         plaats = '', email = '', telefoon = '', geboortedatum = NULL, opmerking = '', gearchiveerd = 1 WHERE id = ?`).run(k.id);
+      db.prepare("DELETE FROM afspraken WHERE klant_id = ? AND status <> 'afgerond'").run(k.id);
+      db.prepare("UPDATE afspraken SET opmerking = '' WHERE klant_id = ?").run(k.id);
       return res.json({ geanonimiseerd: true });
     }
-    db.prepare('DELETE FROM klanten WHERE id = ?').run(k.id);
+    transactie(db, () => {
+      db.prepare('DELETE FROM afspraken WHERE klant_id = ?').run(k.id);
+      db.prepare('DELETE FROM klanten WHERE id = ?').run(k.id);
+    });
     res.json({ verwijderd: true });
   }));
 
@@ -389,13 +395,12 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
     res.json(db.prepare(`${behSql} ${w.length ? 'WHERE ' + w.join(' AND ') : ''} ORDER BY b.datum DESC, b.id DESC LIMIT ${lim}`).all(...p));
   }));
   // Body: {datum, klant_id, regels: [{dienst_id, duur?, prijs?, omschrijving?}], factureren?: bool}
-  app.post('/api/behandelingen', h((req, res) => {
-    const b = req.body || {};
-    const datum = datumVeld(b.datum, 'Datum');
-    const klant = db.prepare('SELECT id FROM klanten WHERE id = ? AND gearchiveerd = 0').get(b.klant_id) || fout(400, 'Kies een klant');
-    if (!Array.isArray(b.regels) || !b.regels.length) fout(400, 'Voeg minstens één dienst toe');
+  // regels: [{dienst_id, duur?, prijs?, omschrijving?}]; prijs standaard die van de behandeldatum
+  function maakBehandelingen(datum, klantId, regels) {
+    const klant = db.prepare('SELECT id FROM klanten WHERE id = ? AND gearchiveerd = 0').get(klantId) || fout(400, 'Kies een klant');
+    if (!Array.isArray(regels) || !regels.length) fout(400, 'Voeg minstens één dienst toe');
     const tarief = actiefTarief(inst());
-    const ids = transactie(db, () => b.regels.map((r) => {
+    return transactie(db, () => regels.map((r) => {
       const d = db.prepare('SELECT * FROM diensten WHERE id = ?').get(r.dienst_id) || fout(400, 'Onbekende dienst');
       const standaard = prijsOp(db.prepare('SELECT van, prijs FROM prijzen WHERE dienst_id = ?').all(d.id), datum);
       const prijs = r.prijs !== undefined && r.prijs !== null && r.prijs !== '' ? bedragVeld(r.prijs, 'Prijs')
@@ -405,6 +410,12 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
       return db.prepare(`INSERT INTO behandelingen (datum, klant_id, dienst_id, omschrijving, onderdeel, duur, prijs, btw_tarief, btw)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(datum, klant.id, d.id, oms, d.onderdeel, duur, prijs, tarief, btwUitInclusief(prijs, tarief)).lastInsertRowid;
     }));
+  }
+  // Body: {datum, klant_id, regels: [{dienst_id, duur?, prijs?, omschrijving?}], factureren?: bool}
+  app.post('/api/behandelingen', h((req, res) => {
+    const b = req.body || {};
+    const datum = datumVeld(b.datum, 'Datum');
+    const ids = maakBehandelingen(datum, b.klant_id, b.regels);
     let facturen = [];
     if (b.factureren) facturen = maakFacturenVoor(ids, datum);
     res.status(201).json({ behandelingen: ids.map((id) => db.prepare(`${behSql} WHERE b.id = ?`).get(id)), facturen });
@@ -430,6 +441,119 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
     const r = behBewerkbaar(req.params.id);
     db.prepare('DELETE FROM behandelingen WHERE id = ?').run(r.id);
     res.json({ verwijderd: true });
+  }));
+
+  // ---------- Agenda ----------
+  const afsSql = `SELECT a.*, k.voornaam, k.achternaam, k.voornaam || ' ' || k.achternaam AS klant_naam, k.email AS klant_email, k.telefoon AS klant_telefoon
+    FROM afspraken a JOIN klanten k ON k.id = a.klant_id`;
+  const afsUit = (a) => a && ({ ...a, diensten: JSON.parse(a.diensten || '[]') });
+  const afspraak = (id) => afsUit(db.prepare(`${afsSql} WHERE a.id = ?`).get(id)) || fout(404, 'Afspraak niet gevonden');
+  const overlapVoor = (a) => db.prepare(`${afsSql} WHERE a.datum = ? AND a.id <> ? AND a.status <> 'geannuleerd' AND a.begin < ? AND a.eind > ? ORDER BY a.begin`)
+    .all(a.datum, a.id || 0, a.eind, a.begin).map(afsUit);
+  // Body: {datum, begin, eind?, klant_id, diensten: [dienst_id], opmerking}
+  const afsVelden = (b) => {
+    const datum = datumVeld(b.datum, 'Datum');
+    const begin = isTijd(b.begin) ? b.begin : fout(400, 'Kies een begintijd');
+    const klant = db.prepare('SELECT id FROM klanten WHERE id = ? AND gearchiveerd = 0').get(b.klant_id) || fout(400, 'Kies een klant');
+    if (!Array.isArray(b.diensten) || !b.diensten.length) fout(400, 'Kies minstens één dienst');
+    const diensten = b.diensten.map((id) => {
+      const d = db.prepare('SELECT id, naam, onderdeel, duur FROM diensten WHERE id = ?').get(typeof id === 'object' ? id?.dienst_id : id) || fout(400, 'Onbekende dienst');
+      return { dienst_id: d.id, naam: d.naam, onderdeel: d.onderdeel, duur: d.duur };
+    });
+    const eind = b.eind ? (isTijd(b.eind) ? b.eind : fout(400, 'Ongeldige eindtijd')) : eindTijd(begin, diensten.reduce((s, d) => s + d.duur, 0));
+    if (eind <= begin) fout(400, 'De eindtijd moet na de begintijd liggen');
+    return { klant_id: klant.id, datum, begin, eind, diensten: JSON.stringify(diensten), opmerking: tekst(b.opmerking, 1000) };
+  };
+  app.get('/api/afspraken', h((req, res) => {
+    const van = datumVeld(req.query.van || vandaag(), 'Van');
+    const tot = req.query.tot ? datumVeld(req.query.tot, 'Tot') : van;
+    const w = ['a.datum >= ?', 'a.datum <= ?'], p = [van, tot];
+    if (req.query.klant) { w.push('a.klant_id = ?'); p.push(Number(req.query.klant)); }
+    res.json(db.prepare(`${afsSql} WHERE ${w.join(' AND ')} ORDER BY a.datum, a.begin, a.id`).all(...p).map(afsUit));
+  }));
+  app.get('/api/afspraken/:id', h((req, res) => res.json({ ...afspraak(req.params.id), overlap: overlapVoor(afspraak(req.params.id)) })));
+  app.post('/api/afspraken', h((req, res) => {
+    const a = afsVelden(req.body || {});
+    const r = db.prepare(`INSERT INTO afspraken (${Object.keys(a).join(',')}) VALUES (${Object.keys(a).map(() => '?').join(',')})`).run(...Object.values(a));
+    const n = afspraak(r.lastInsertRowid);
+    res.status(201).json({ ...n, overlap: overlapVoor(n) });
+  }));
+  app.put('/api/afspraken/:id', h((req, res) => {
+    const oud = afspraak(req.params.id);
+    if (oud.status !== 'gepland') fout(409, oud.status === 'afgerond' ? 'Deze afspraak is al afgerond' : 'Deze afspraak is geannuleerd');
+    const a = afsVelden(req.body || {});
+    const verzet = a.datum !== oud.datum || a.begin !== oud.begin || a.eind !== oud.eind;
+    db.prepare(`UPDATE afspraken SET ${Object.keys(a).map((c) => c + ' = ?').join(',')}, volgnummer = volgnummer + ? WHERE id = ?`)
+      .run(...Object.values(a), verzet ? 1 : 0, oud.id);
+    const n = afspraak(oud.id);
+    res.json({ ...n, overlap: overlapVoor(n), verzet: verzet && !!oud.bevestigd_op });
+  }));
+  app.post('/api/afspraken/:id/annuleren', h((req, res) => {
+    const a = afspraak(req.params.id);
+    if (a.status !== 'gepland') fout(409, 'Alleen een geplande afspraak kan worden geannuleerd');
+    db.prepare("UPDATE afspraken SET status = 'geannuleerd', geannuleerd_op = ?, volgnummer = volgnummer + 1 WHERE id = ?").run(vandaag(), a.id);
+    res.json(afspraak(a.id));
+  }));
+  app.post('/api/afspraken/:id/terugzetten', h((req, res) => {
+    const a = afspraak(req.params.id);
+    if (a.status !== 'geannuleerd') fout(409, 'Deze afspraak is niet geannuleerd');
+    db.prepare("UPDATE afspraken SET status = 'gepland', geannuleerd_op = NULL, volgnummer = volgnummer + 1 WHERE id = ?").run(a.id);
+    res.json(afspraak(a.id));
+  }));
+  app.delete('/api/afspraken/:id', h((req, res) => {
+    const a = afspraak(req.params.id);
+    db.prepare('DELETE FROM afspraken WHERE id = ?').run(a.id);
+    res.json({ verwijderd: true });
+  }));
+  const afsMail = (a, soort) => {
+    const i = inst();
+    const onderdelen = [...new Set(a.diensten.map((d) => d.onderdeel))];
+    const handelsnaam = onderdelen.map((o) => i[`naam_${o.toLowerCase()}`] || o).filter((x, n, l) => l.indexOf(x) === n).join(' / ');
+    const adres = [i.adres, i.postcode_plaats].filter(Boolean).join(', ');
+    const t = mailTekst(soort, { voornaam: a.voornaam, handelsnaam, datum: a.datum, begin: a.begin, eind: a.eind,
+      diensten: a.diensten.map((d) => d.naam), adres, eigenaar: i.eigenaar, telefoon: i.telefoon });
+    return { ...t, handelsnaam, adres, aan: a.klant_email || '' };
+  };
+  app.get('/api/afspraken/:id/mailtekst', h((req, res) => {
+    const soort = req.query.soort === 'annulering' ? 'annulering' : 'bevestiging';
+    res.json({ soort, ...afsMail(afspraak(req.params.id), soort), mail: mailIngesteld(mailConfig(inst(), env)) });
+  }));
+  // Body: {soort: 'bevestiging'|'annulering', aan?, onderwerp?, tekst?}
+  app.post('/api/afspraken/:id/mail', h(async (req, res) => {
+    const cfg = mailConfig(inst(), env);
+    if (!mailIngesteld(cfg)) fout(400, 'Mailen is nog niet ingesteld. Vul bij Instellingen de gegevens van je mailprovider in.');
+    const a = afspraak(req.params.id);
+    const soort = req.body?.soort === 'annulering' ? 'annulering' : 'bevestiging';
+    if (soort === 'bevestiging' && a.status !== 'gepland') fout(409, 'Alleen een geplande afspraak kan worden bevestigd');
+    if (soort === 'annulering' && a.status !== 'geannuleerd') fout(409, 'Annuleer de afspraak eerst');
+    const std = afsMail(a, soort);
+    const aan = tekst(req.body?.aan || std.aan, 200);
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(aan)) fout(400, 'Geen geldig e-mailadres');
+    const ics = maakIcs({
+      id: a.id, datum: a.datum, begin: a.begin, eind: a.eind, volgnummer: a.volgnummer, annuleren: soort === 'annulering',
+      titel: `${a.diensten.map((d) => d.naam).join(', ')} bij ${std.handelsnaam}`, locatie: std.adres,
+      omschrijving: a.diensten.map((d) => d.naam).join(', '), organisator: { naam: std.handelsnaam, email: cfg.from },
+    });
+    try {
+      await verstuurMail(cfg, {
+        aan, onderwerp: tekst(req.body?.onderwerp, 200) || std.onderwerp, tekst: tekst(req.body?.tekst, 5000) || std.tekst,
+        bijlagen: [{ filename: soort === 'annulering' ? 'afspraak-geannuleerd.ics' : 'afspraak.ics', content: ics,
+          contentType: `text/calendar; charset=utf-8; method=${soort === 'annulering' ? 'CANCEL' : 'PUBLISH'}` }],
+      });
+    } catch (e) { fout(502, mailFoutTekst(e)); }
+    if (soort === 'bevestiging') db.prepare('UPDATE afspraken SET bevestigd_op = ? WHERE id = ?').run(new Date().toISOString(), a.id);
+    res.json(afspraak(a.id));
+  }));
+  // Afronden: de afspraak wordt behandeling(en) tegen de prijs van die dag (aan te passen), eventueel meteen gefactureerd.
+  // Body: {regels?: [{dienst_id, duur?, prijs?}], factureren?: bool}
+  app.post('/api/afspraken/:id/afronden', h((req, res) => {
+    const a = afspraak(req.params.id);
+    if (a.status !== 'gepland') fout(409, a.status === 'afgerond' ? 'Deze afspraak is al afgerond' : 'Deze afspraak is geannuleerd');
+    const regels = Array.isArray(req.body?.regels) && req.body.regels.length ? req.body.regels : a.diensten.map((d) => ({ dienst_id: d.dienst_id }));
+    const ids = maakBehandelingen(a.datum, a.klant_id, regels);
+    db.prepare("UPDATE afspraken SET status = 'afgerond' WHERE id = ?").run(a.id);
+    const facturen = req.body?.factureren ? maakFacturenVoor(ids, a.datum) : [];
+    res.json({ afspraak: afspraak(a.id), behandelingen: ids.map((id) => db.prepare(`${behSql} WHERE b.id = ?`).get(id)), facturen });
   }));
 
   // ---------- Facturen ----------
