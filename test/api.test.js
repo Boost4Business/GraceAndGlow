@@ -349,3 +349,47 @@ test('inkoopfactuur uit PDF: voorstel, bon blijft bewaard, dubbel gemeld', async
   const u2 = (await api('POST', '/api/uitgaven', { ...r.voorstel, onderdeel: 'Algemeen', bon_bestand: r.bon_bestand })).body;
   assert.equal(u2.bon_bestand, null);
 });
+
+test('bank: afschrift inlezen, dubbel overslaan, voorstellen koppelen, boeken en ongedaan maken', async () => {
+  const k = (await api('POST', '/api/klanten', { voornaam: 'Bank', achternaam: 'Klantje' })).body;
+  const d = (await api('GET', '/api/diensten')).body.find((x) => x.actief);
+  const f = (await api('POST', '/api/behandelingen', { datum: '2027-05-02', klant_id: k.id, factureren: true, regels: [{ dienst_id: d.id, prijs: 47.5 }] })).body.facturen[0];
+  const u = (await api('POST', '/api/uitgaven', { datum: '2027-05-01', leverancier: 'Nagelgroothandel', factuurnummer: 'NG-778', onderdeel: 'Algemeen', categorie: 'Producten', bedrag: 91.36 })).body;
+  const camt = `<?xml version="1.0"?><Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02"><BkToCstmrStmt><Stmt><Acct><Id><IBAN>NL11INGB0001234567</IBAN></Id></Acct>
+    <Ntry><Amt Ccy="EUR">91.36</Amt><CdtDbtInd>DBIT</CdtDbtInd><BookgDt><Dt>2027-05-04</Dt></BookgDt><NtryDtls><TxDtls><RltdPties><Cdtr><Nm>Nagelgroothandel BV</Nm></Cdtr></RltdPties><RmtInf><Ustrd>NG-778</Ustrd></RmtInf></TxDtls></NtryDtls></Ntry>
+    <Ntry><Amt Ccy="EUR">47.50</Amt><CdtDbtInd>CRDT</CdtDbtInd><BookgDt><Dt>2027-05-06</Dt></BookgDt><NtryDtls><TxDtls><RltdPties><Dbtr><Nm>B. Klantje</Nm></Dbtr></RltdPties><RmtInf><Ustrd>Factuur ${f.nummer}</Ustrd></RmtInf></TxDtls></NtryDtls></Ntry>
+    <Ntry><Amt Ccy="EUR">12.35</Amt><CdtDbtInd>DBIT</CdtDbtInd><BookgDt><Dt>2027-05-07</Dt></BookgDt><NtryDtls><TxDtls><RltdPties><Cdtr><Nm>Drogist</Nm></Cdtr></RltdPties></TxDtls></NtryDtls></Ntry>
+    <Ntry><Amt Ccy="EUR">250.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><BookgDt><Dt>2027-05-08</Dt></BookgDt><NtryDtls><TxDtls><RltdPties><Dbtr><Nm>Gemeente</Nm></Dbtr></RltdPties><RmtInf><Ustrd>Workshop</Ustrd></RmtInf></TxDtls></NtryDtls></Ntry>
+    </Stmt></BkToCstmrStmt></Document>`;
+  const stuur = async (q = '') => { const fd = new FormData(); fd.append('bestand', new Blob([camt]), 'afschrift.xml'); return (await fetch(`${base}/api/bank/import${q}`, { method: 'POST', headers: { cookie }, body: fd })).json(); };
+  const r1 = await stuur();
+  assert.deepEqual([r1.formaat, r1.nieuw], ['CAMT.053', 4]);
+  assert.equal((await stuur()).nieuw, 0, 'tweede keer inlezen: niets dubbel');
+  const L = (await api('GET', '/api/bank?status=open')).body.transacties;
+  const ontv = L.find((t) => t.bedrag === 47.5), bet = L.find((t) => t.bedrag === -91.36);
+  assert.deepEqual([ontv.voorstel.soort, ontv.voorstel.id, ontv.voorstel.zeker], ['factuur', f.id, true]);
+  assert.deepEqual([bet.voorstel.soort, bet.voorstel.id, bet.voorstel.zeker], ['uitgave', u.id, true]);
+  assert.equal((await api('POST', '/api/bank/auto')).body.gekoppeld, 2);
+  const fac = (await api('GET', `/api/facturen/${f.id}`)).body;
+  assert.deepEqual([fac.status, fac.betaald_op, fac.betaalwijze], ['betaald', '2027-05-06', 'Bank']);
+  // kostenboeking en opbrengstboeking
+  const kosten = L.find((t) => t.bedrag === -12.35), opbr = L.find((t) => t.bedrag === 250);
+  const kb = (await api('POST', `/api/bank/${kosten.id}/koppel`, { soort: 'kosten', onderdeel: 'Algemeen', categorie: 'Producten' })).body;
+  assert.equal(kb.status, 'geboekt');
+  assert.equal((await api('GET', '/api/uitgaven')).body.find((x) => x.id === kb.uitgave_id).bedrag, 12.35);
+  assert.equal((await api('POST', `/api/bank/${opbr.id}/koppel`, { soort: 'kosten' })).status, 400);
+  const ob = (await api('POST', `/api/bank/${opbr.id}/koppel`, { soort: 'opbrengst', onderdeel: 'Coaching', omschrijving: 'Workshop gemeente', btw_tarief: 0.21 })).body;
+  assert.equal(ob.status, 'geboekt');
+  const btw = (await api('GET', '/api/btw?van=2027-05-01&tot=2027-05-31&stelsel=kas')).body;
+  assert.equal(btw.specificatie.omzet.some((o) => o.factuur_nummer === 'overige opbrengst'), true);
+  // ongedaan maken: factuur weer openstaand, geboekte uitgave weg
+  await api('POST', `/api/bank/${ontv.id}/ontkoppel`);
+  assert.equal((await api('GET', `/api/facturen/${f.id}`)).body.status, 'verzonden');
+  await api('POST', `/api/bank/${kosten.id}/ontkoppel`);
+  assert.equal((await api('GET', '/api/uitgaven')).body.some((x) => x.id === kb.uitgave_id), false);
+  // ontvangst koppelen aan behandeling zonder factuur
+  const los = (await api('POST', '/api/behandelingen', { datum: '2027-05-06', klant_id: k.id, regels: [{ dienst_id: d.id, prijs: 47.5 }] })).body.behandelingen[0];
+  const kand = (await api('GET', `/api/bank/${ontv.id}/kandidaten`)).body;
+  assert.ok(kand.behandelingen.some((b) => b.id === los.id));
+  assert.equal((await api('POST', `/api/bank/${ontv.id}/koppel`, { soort: 'behandelingen', ids: [los.id] })).body.status, 'gekoppeld');
+});

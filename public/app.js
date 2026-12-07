@@ -5,7 +5,7 @@ const root = $('#root');
 const dlg = $('#dlg');
 
 const ALLE_NAV = [['dashboard', 'Dashboard'], ['agenda', 'Agenda'], ['behandelingen', 'Behandelingen'], ['klanten', 'Klanten'], ['facturen', 'Facturen'],
-  ['uitgaven', 'Uitgaven'], ['btw', 'Btw-aangifte'], ['assortiment', 'Assortiment'], ['instellingen', 'Instellingen']];
+  ['uitgaven', 'Uitgaven'], ['bank', 'Bank'], ['btw', 'Btw-aangifte'], ['assortiment', 'Assortiment'], ['instellingen', 'Instellingen']];
 const KORT = { dashboard: 'Overzicht', btw: 'Btw' };
 // Alleen de modules die voor deze gebruiker aan staan
 const mag = (m) => !META?.modules || META.modules.includes(m);
@@ -257,6 +257,26 @@ const VIEWS = {
       }).join('')}`;
   },
 
+  async bank() {
+    const r = await api('GET', '/bank?' + qs({ status: bankF === 'alle' ? '' : bankF }));
+    bankCache = r.transacties;
+    const T = r.tellen, zeker = r.transacties.filter((t) => t.voorstel?.zeker && ['factuur', 'uitgave'].includes(t.voorstel.soort)).length;
+    const verwerkt = (t) => t.status === 'genegeerd' ? 'genegeerd' : t.factuur_id ? `factuur ${esc(t.factuur_nummer)}` : t.behandeling_ids ? `${t.behandeling_ids.length} behandeling(en)`
+      : t.opbrengst_id ? `opbrengst: ${esc(t.opbrengst_omschrijving || '')}` : t.uitgave_id ? `${t.status === 'geboekt' ? 'kosten' : 'inkoopfactuur'}: ${esc(t.uitgave_leverancier || '')}${t.uitgave_factuurnummer ? ' ' + esc(t.uitgave_factuurnummer) : ''}` : '';
+    const leeg = !Object.keys(T).length;
+    return `<div class="head"><div><h1>Bank</h1><p>${leeg ? 'Nog geen afschriften ingelezen' : `${T.open || 0} open · ${T.gekoppeld || 0} gekoppeld · ${T.geboekt || 0} geboekt · ${T.genegeerd || 0} genegeerd`}</p></div>
+      <div class="row-actions nowrap">${zeker ? `<button class="btn ghost" data-act="bankAuto">${zeker} zekere voorstel${zeker === 1 ? '' : 'len'} koppelen</button>` : ''}<label class="btn upl" for="bankIn">Afschrift inlezen<input type="file" id="bankIn" accept=".xml,.sta,.940,.mt940,.csv,.txt,text/csv,text/xml,application/xml" hidden></label></div></div>
+      ${leeg ? `<div class="card narrow"><h2>Zo lees je je bank in</h2><ol class="stappen"><li>Log in bij je bank op de computer.</li><li>Kies bij je rekening <b>Downloaden</b> of <b>Exporteren</b> van transacties.</li><li>Kies als formaat <b>CAMT.053</b> (heeft de voorkeur), MT940 of CSV, en de periode.</li><li>Klik hier op <b>Afschrift inlezen</b> en kies het bestand.</li></ol>
+        <p class="note">Een afschrift twee keer inlezen kan geen kwaad: wat er al in staat wordt overgeslagen.</p></div>` : `
+      <div class="filters"><div class="seg" role="group" aria-label="Status">${['open', 'gekoppeld', 'geboekt', 'genegeerd', 'alle'].map((x) => `<button data-bankf="${x}" class="${bankF === x ? 'on' : ''}">${x[0].toUpperCase() + x.slice(1)}${x !== 'alle' && T[x] ? ` (${T[x]})` : ''}</button>`).join('')}</div></div>
+      <div class="card">${r.transacties.length ? `<div class="scroll"><table class="list bank"><thead><tr><th>Datum</th><th>Tegenpartij</th><th class="num">Bedrag</th><th>Koppeling</th><th></th></tr></thead><tbody>
+      ${r.transacties.map((t) => `<tr class="click" data-bk="${t.id}" tabindex="0"><td class="xh nw">${dnl(t.datum)}</td>
+        <td class="a"><b>${esc(t.tegenpartij || '–')}</b><span class="m"> · ${dnl(t.datum)}</span><br><span class="note oms">${esc(t.omschrijving)}</span></td>
+        <td class="num b ${t.bedrag > 0 ? 'plus' : ''}">${t.bedrag > 0 ? '+ ' : '− '}${eur(Math.abs(t.bedrag))}</td>
+        <td class="c">${t.status === 'open' ? (t.voorstel ? `<span class="vs ${t.voorstel.zeker ? 'zeker' : ''}">${t.voorstel.zeker ? 'Voorstel' : 'Mogelijk'}: ${esc(t.voorstel.label)}</span>` : '<span class="note">nog te koppelen</span>') : `<span class="tag st-${t.status === 'genegeerd' ? 'concept' : 'betaald'}">${t.status}</span> <span class="note">${verwerkt(t)}</span>`}</td>
+        <td class="e">${t.status === 'open' && t.voorstel && t.voorstel.soort !== 'kosten' ? `<button class="btn sm ghost" data-bkok="${t.id}">Koppelen</button>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">Geen transacties met deze status.</div>'}</div>`}`;
+  },
+
   async btw() {
     const nu = new Date(), P = META.aangifteperiode || 'kwartaal';
     if (!btwF.per) Object.assign(btwF, { jaar: String(nu.getFullYear()), per: P, nr: String(P === 'maand' ? nu.getMonth() + 1 : Math.floor(nu.getMonth() / 3) + 1) });
@@ -329,6 +349,61 @@ const VIEWS = {
       ${body}`;
   },
 };
+let bankF = 'open', bankCache = [], bankKeuze = null;
+async function showBank(id) {
+  const t = bankCache.find((x) => x.id === id);
+  const bij = t.bedrag > 0;
+  const kop = `<p class="sub"><b class="${bij ? 'plus' : ''}">${bij ? '+ ' : '− '}${eur(Math.abs(t.bedrag))}</b> · ${dnl(t.datum)} · ${esc(t.tegenpartij || 'onbekend')}${t.tegenrekening ? ' · ' + esc(t.tegenrekening) : ''}</p><p class="note" style="margin-top:0">${esc(t.omschrijving) || 'geen omschrijving'}</p>`;
+  if (t.status !== 'open') {
+    return openDlg(bij ? 'Ontvangst' : 'Betaling', `${kop}<p>Status: <b>${t.status}</b>${t.factuur_id ? ` · <a href="#" data-fac="${t.factuur_id}">factuur ${esc(t.factuur_nummer)}</a>` : ''}${t.uitgave_id ? ` · uitgave ${esc(t.uitgave_leverancier || '')}` : ''}${t.opbrengst_id ? ` · opbrengst ${esc(t.opbrengst_omschrijving || '')}` : ''}</p>
+      <p class="note">${t.status === 'geboekt' ? 'Ongedaan maken haalt de geboekte uitgave of opbrengst weer weg.' : t.factuur_id ? 'Ongedaan maken zet de factuur terug op openstaand.' : ''}</p>`,
+    `<button class="btn ghost" data-close>Sluiten</button><button class="btn" data-bkterug="${t.id}">Ongedaan maken</button>`);
+  }
+  const k = await api('GET', `/bank/${t.id}/kandidaten`);
+  const soorten = bij ? [['factuur', 'Verkoopfactuur'], ['behandelingen', 'Behandelingen'], ['opbrengst', 'Opbrengst boeken'], ['negeren', 'Negeren']]
+    : [['uitgave', 'Inkoopfactuur'], ['kosten', 'Kosten boeken'], ['negeren', 'Negeren']];
+  const v = t.voorstel;
+  const zelfde = (b) => Math.abs(Math.abs(b) - Math.abs(t.bedrag)) < 0.005;
+  const standaard = v?.soort || (bij ? (k.facturen.some((f) => zelfde(f.totaal)) ? 'factuur' : k.behandelingen.some((b) => zelfde(b.prijs)) ? 'behandelingen' : 'factuur')
+    : (k.uitgaven.some((u) => zelfde(u.bedrag)) ? 'uitgave' : 'kosten'));
+  bankKeuze = { id: t.id, soort: bankKeuze?.id === t.id ? bankKeuze.soort : standaard || soorten[0][0], k, t };
+  tekenBank();
+}
+function tekenBank() {
+  const { t, k, soort } = bankKeuze, bij = t.bedrag > 0, v = t.voorstel;
+  const soorten = bij ? [['factuur', 'Verkoopfactuur'], ['behandelingen', 'Behandelingen'], ['opbrengst', 'Opbrengst boeken'], ['negeren', 'Negeren']]
+    : [['uitgave', 'Inkoopfactuur'], ['kosten', 'Kosten boeken'], ['negeren', 'Negeren']];
+  const gelijk = (b) => Math.abs(Math.abs(b) - Math.abs(t.bedrag)) < 0.005 ? ' <span class="tag st-betaald">zelfde bedrag</span>' : '';
+  let inhoud = '';
+  if (soort === 'factuur') inhoud = k.facturen.length ? `<div class="keuzes">${k.facturen.map((f, i) => `<label class="keuze"><input type="radio" name="bkF" value="${f.id}" ${(v?.soort === 'factuur' ? v.id === f.id : i === 0 && gelijk(f.totaal)) ? 'checked' : ''}> <span><b>${esc(f.nummer)}</b> · ${esc(f.klant_naam)} · ${dnl(f.datum)}<br>${eur(f.totaal)}${gelijk(f.totaal)}</span></label>`).join('')}</div>` : '<p class="note">Er zijn geen openstaande verkoopfacturen.</p>';
+  if (soort === 'behandelingen') inhoud = k.behandelingen.length ? `<p class="note" style="margin-top:0">Kies de behandelingen zonder factuur die met deze ontvangst zijn betaald.</p><div class="keuzes">${k.behandelingen.map((b) => `<label class="keuze"><input type="checkbox" name="bkB" value="${b.id}" ${Math.abs(b.prijs - t.bedrag) < 0.005 ? 'checked' : ''}> <span><b>${esc(b.klant_naam)}</b> · ${esc(b.omschrijving)} · ${dnl(b.datum)}<br>${eur(b.prijs)}${gelijk(b.prijs)}</span></label>`).join('')}</div>` : '<p class="note">Geen behandelingen zonder factuur rond deze datum.</p>';
+  if (soort === 'uitgave') inhoud = k.uitgaven.length ? `<div class="keuzes">${k.uitgaven.map((u, i) => `<label class="keuze"><input type="radio" name="bkU" value="${u.id}" ${(v?.soort === 'uitgave' ? v.id === u.id : i === 0 && gelijk(u.bedrag)) ? 'checked' : ''}> <span><b>${esc(u.leverancier || '–')}</b>${u.factuurnummer ? ' · ' + esc(u.factuurnummer) : ''} · ${dnl(u.datum)}<br>${eur(u.bedrag)}${gelijk(u.bedrag)}</span></label>`).join('')}</div>` : '<p class="note">Er zijn geen inkoopfacturen zonder betaling. Kies Kosten boeken.</p>';
+  if (soort === 'kosten') inhoud = `<div class="form"><div><label for="bkL">Leverancier</label><input id="bkL" value="${esc(t.tegenpartij)}"></div>
+    <div><label for="bkO">Onderdeel</label><select id="bkO">${opts([...META.onderdelenActief, 'Algemeen'], v?.onderdeel || 'Algemeen')}</select></div>
+    <div><label for="bkC">Categorie</label><select id="bkC">${opts(META.categorieen, v?.categorie || 'Overig')}</select></div>
+    <div><label for="bkW">Waarvan btw</label><input id="bkW" inputmode="decimal" value="${META.btwTarief ? (Math.round(Math.abs(t.bedrag) * META.btwTarief / (1 + META.btwTarief) * 100) / 100).toFixed(2).replace('.', ',') : '0,00'}"></div>
+    <div class="full"><label for="bkM">Omschrijving</label><input id="bkM" value="${esc(t.omschrijving)}"></div></div>
+    <p class="note">Er wordt een uitgave van ${eur(Math.abs(t.bedrag))} op ${dnl(t.datum)} aangemaakt.</p>`;
+  if (soort === 'opbrengst') inhoud = `<div class="form"><div class="full"><label for="bkM">Omschrijving</label><input id="bkM" value="${esc(`${t.tegenpartij} ${t.omschrijving}`.trim())}"></div>
+    <div><label for="bkO">Onderdeel</label><select id="bkO">${opts(META.onderdelenActief, META.onderdelenActief[0])}</select></div>
+    <div><label for="bkT">Btw-tarief</label><select id="bkT">${opts(['0.21', '0.09', '0'], String(META.btwTarief || 0), { 0.21: '21%', 0.09: '9%', 0: '0% of geen btw (KOR)' })}</select></div></div>
+    <p class="note">Een overige opbrengst van ${eur(t.bedrag)} op ${dnl(t.datum)}; telt mee in het dashboard en de btw-aangifte.</p>`;
+  if (soort === 'negeren') inhoud = '<p>Deze transactie hoort niet bij de praktijk, bijvoorbeeld een overboeking naar je spaarrekening of privé. Hij verdwijnt uit de open transacties.</p>';
+  openDlg(bij ? 'Ontvangst koppelen' : 'Betaling koppelen', `<p class="sub"><b class="${bij ? 'plus' : ''}">${bij ? '+ ' : '− '}${eur(Math.abs(t.bedrag))}</b> · ${dnl(t.datum)} · ${esc(t.tegenpartij || 'onbekend')}</p><p class="note" style="margin-top:0">${esc(t.omschrijving) || 'geen omschrijving'}</p>
+    <div class="seg" role="tablist" style="margin:6px 0 14px">${soorten.map(([x, l]) => `<button data-bksoort="${x}" class="${x === soort ? 'on' : ''}">${l}</button>`).join('')}</div>${inhoud}`,
+  `<button class="btn ghost" data-close>Annuleren</button><button class="btn" data-bkopslaan="${t.id}">${soort === 'negeren' ? 'Negeren' : soort === 'kosten' || soort === 'opbrengst' ? 'Boeken' : 'Koppelen'}</button>`);
+}
+async function bankOpslaan(id) {
+  const { soort } = bankKeuze;
+  const b = { soort };
+  if (soort === 'factuur') { b.factuur_id = +($('input[name=bkF]:checked')?.value || 0); if (!b.factuur_id) return toast('Kies een factuur'); }
+  if (soort === 'uitgave') { b.uitgave_id = +($('input[name=bkU]:checked')?.value || 0); if (!b.uitgave_id) return toast('Kies een inkoopfactuur'); }
+  if (soort === 'behandelingen') b.ids = [...document.querySelectorAll('input[name=bkB]:checked')].map((c) => +c.value);
+  if (soort === 'kosten') Object.assign(b, { leverancier: v('bkL'), onderdeel: v('bkO'), categorie: v('bkC'), btw: num(v('bkW')), omschrijving: v('bkM') });
+  if (soort === 'opbrengst') Object.assign(b, { omschrijving: v('bkM'), onderdeel: v('bkO'), btw_tarief: Number(v('bkT')) });
+  await api('POST', `/bank/${id}/koppel`, b);
+  closeDlg(); bankKeuze = null; toast(soort === 'negeren' ? 'Genegeerd' : soort === 'kosten' || soort === 'opbrengst' ? 'Geboekt' : 'Gekoppeld'); render();
+}
 let instTab = 'praktijk', gebrCache = [], ondCache = [];
 let btwF = {}, btwHand = {}, btwData = null;
 const HAND = ['1d', '2a', '3a', '3b', '3c', '4a', '4b'];
@@ -830,13 +905,23 @@ async function reloadDienst(id) { dienstCache = await api('GET', '/diensten'); r
 
 // ---------- events ----------
 document.addEventListener('click', run(async (e) => {
-  const t = e.target.closest('[data-act],[data-close],[data-ond],[data-klant],[data-fac],[data-mkfac],[data-beh],[data-itab],[data-go],[data-gebr],[data-savegebr],[data-pay],[data-unpay],[data-sent],[data-mail],[data-sendmail],[data-delfac],[data-rm],[data-savebeh],[data-delbeh],[data-editklant],[data-saveklant],[data-delklant],[data-newbehklant],[data-facall],[data-edituit],[data-saveuit],[data-deluit],[data-prijs],[data-addprijs],[data-delprijs],[data-editdienst],[data-savedienst],[data-wk],[data-afs],[data-newafs],[data-afsdel],[data-afsann],[data-afsedit],[data-afsmail],[data-afsrond],[data-afsterug],[data-afsannmail],[data-afsview],[data-afsstuur],[data-afsklaar],[data-afrm],[data-newafsklant],[data-stelsel],[data-ondedit],[data-saveond],[data-delond],[data-dellogo]');
+  const t = e.target.closest('[data-act],[data-close],[data-ond],[data-klant],[data-fac],[data-mkfac],[data-beh],[data-itab],[data-go],[data-gebr],[data-savegebr],[data-pay],[data-unpay],[data-sent],[data-mail],[data-sendmail],[data-delfac],[data-rm],[data-savebeh],[data-delbeh],[data-editklant],[data-saveklant],[data-delklant],[data-newbehklant],[data-facall],[data-edituit],[data-saveuit],[data-deluit],[data-prijs],[data-addprijs],[data-delprijs],[data-editdienst],[data-savedienst],[data-wk],[data-afs],[data-newafs],[data-afsdel],[data-afsann],[data-afsedit],[data-afsmail],[data-afsrond],[data-afsterug],[data-afsannmail],[data-afsview],[data-afsstuur],[data-afsklaar],[data-afrm],[data-newafsklant],[data-stelsel],[data-ondedit],[data-saveond],[data-delond],[data-dellogo],[data-bk],[data-bkok],[data-bankf],[data-bksoort],[data-bkopslaan],[data-bkterug]');
   if (!t) return;
   if (e.target.closest('input,select,textarea,label')) return;
   const d = t.dataset;
   if (t.tagName === 'A' && !t.getAttribute('href')?.startsWith('/')) e.preventDefault();
   if ('close' in d) return closeDlg();
   if (d.stelsel) { btwF.stelsel = d.stelsel; return render(); }
+  if (d.bankf) { bankF = d.bankf; return render(); }
+  if (d.bkok) {
+    const t2 = bankCache.find((x) => x.id === +d.bkok), vs = t2.voorstel;
+    await api('POST', `/bank/${t2.id}/koppel`, vs.soort === 'factuur' ? { soort: 'factuur', factuur_id: vs.id } : { soort: 'uitgave', uitgave_id: vs.id });
+    toast('Gekoppeld'); return render();
+  }
+  if (d.bk) return showBank(+d.bk);
+  if (d.bksoort) { bankKeuze.soort = d.bksoort; return tekenBank(); }
+  if (d.bkopslaan) return bankOpslaan(+d.bkopslaan);
+  if (d.bkterug) { await api('POST', `/bank/${d.bkterug}/ontkoppel`); closeDlg(); toast('Ongedaan gemaakt'); return render(); }
   if (d.ondedit) return ondForm(+d.ondedit);
   if ('saveond' in d) {
     const body = { naam: v('oN'), kleur: v('oK'), handelsnaam: v('oH'), ondertitel: v('oT'), ...($('#oA') ? { actief: $('#oA').checked } : {}) };
@@ -932,6 +1017,7 @@ document.addEventListener('click', run(async (e) => {
   switch (d.act) {
     case 'newBeh': return newBeh();
     case 'newOnd': return ondForm(null);
+    case 'bankAuto': { const r = await api('POST', '/bank/auto'); toast(`${r.gekoppeld} transactie(s) gekoppeld`); return render(); }
     case 'saveModPr': {
       const uit = [...document.querySelectorAll('[data-modpr]')].filter((c) => !c.checked).map((c) => c.dataset.modpr);
       await api('PUT', '/instellingen', { modules_uit: uit.join(',') }); await herlaadMerk(); toast('Modules opgeslagen'); return render();
@@ -1009,6 +1095,12 @@ document.addEventListener('change', run(async (e) => {
     return;
   }
   if (t.id === 'gR') { document.querySelectorAll('[data-gmod]').forEach((c) => { c.disabled = t.value === 'beheerder'; }); $('#gModNote').textContent = t.value === 'beheerder' ? 'Een beheerder kan altijd alles.' : 'Kies wat deze medewerker mag gebruiken.'; return; }
+  if (t.id === 'bankIn') {
+    const f = t.files[0]; t.value = ''; if (!f) return;
+    const fd = new FormData(); fd.append('bestand', f);
+    const r = await api('POST', '/bank/import', fd);
+    bankF = 'open'; toast(`${r.formaat}: ${r.nieuw} nieuwe transactie(s)${r.al ? `, ${r.al} stonden er al in` : ''}`); return render();
+  }
   if (t.id === 'pdfIn') { const f = t.files[0]; t.value = ''; return pdfUpload(f); }
   if (t.id === 'bwJaar' || t.id === 'bwPer' || t.id === 'bwNr') { btwF[t.id.slice(2).toLowerCase()] = t.value; if (t.id === 'bwPer') btwF.nr = '1'; return render(); }
   if (t.dataset.hand) { btwHand[t.dataset.hand] = num(t.value); return btwTotalen(); }

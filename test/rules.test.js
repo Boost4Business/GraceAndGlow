@@ -83,3 +83,13 @@ test('agenda: eindtijd, tijdzone en agenda-uitnodiging', async () => {
   assert.ok(ics.split('\r\n').every((r) => Buffer.byteLength(r) <= 75));
   assert.match(maakIcs({ id: 7, datum: '2026-12-09', begin: '10:00', eind: '12:00', titel: 'x', annuleren: true }), /METHOD:CANCEL/);
 });
+
+test('bankafschriften: CSV van ING, Rabobank en MT940', async () => {
+  const { leesAfschrift } = await import('../src/bank.js');
+  const ing = leesAfschrift(Buffer.from('"Datum";"Naam / Omschrijving";"Rekening";"Tegenrekening";"Code";"Af Bij";"Bedrag (EUR)";"Mutatiesoort";"Mededelingen"\n"20261203";"Albert Heijn";"NL11INGB0001234567";"";"BA";"Af";"12,35";"Betaalautomaat";"Pas 001"\n'));
+  assert.deepEqual([ing.formaat, ing.transacties[0].datum, ing.transacties[0].bedrag, ing.transacties[0].tegenpartij], ['CSV', '2026-12-03', -12.35, 'Albert Heijn']);
+  const rabo = leesAfschrift(Buffer.from('"IBAN/BBAN","Munt","BIC","Volgnr","Datum","Rentedatum","Bedrag","Saldo na trn","Tegenrekening IBAN/BBAN","Naam tegenpartij","Omschrijving-1"\n"NL11RABO0001234567","EUR","RABONL2U","000000000000001","2026-12-05","2026-12-05","+47,50","+100,00","NL33ABNA0987654321","S. de Vries","Factuur 2026-0003"\n'));
+  assert.deepEqual([rabo.transacties[0].bedrag, rabo.transacties[0].tegenpartij, rabo.transacties[0].omschrijving], [47.5, 'S. de Vries', 'Factuur 2026-0003']);
+  const mt = leesAfschrift(Buffer.from(':20:940S\n:25:NL11INGB0001234567 EUR\n:61:2612050512D12,35NTRFNONREF//1\n:86:/CNTP/NL22RABO0123456789/RABONL2U/Drogist///REMI/USTD//bon 12/\n-\n'));
+  assert.deepEqual([mt.formaat, mt.transacties[0].bedrag, mt.transacties[0].tegenpartij, mt.transacties[0].omschrijving], ['MT940', -12.35, 'Drogist', 'bon 12']);
+});

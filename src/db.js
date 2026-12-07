@@ -111,6 +111,34 @@ CREATE TABLE IF NOT EXISTS onderdelen (
   volgorde INTEGER NOT NULL DEFAULT 0,
   actief INTEGER NOT NULL DEFAULT 1
 );
+CREATE TABLE IF NOT EXISTS opbrengsten (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  datum TEXT NOT NULL,
+  omschrijving TEXT NOT NULL DEFAULT '',
+  onderdeel TEXT NOT NULL,
+  bedrag REAL NOT NULL,
+  btw_tarief REAL NOT NULL DEFAULT 0,
+  btw REAL NOT NULL DEFAULT 0,
+  aangemaakt TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS banktransacties (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  rekening TEXT NOT NULL DEFAULT '',
+  datum TEXT NOT NULL,
+  bedrag REAL NOT NULL,
+  tegenpartij TEXT NOT NULL DEFAULT '',
+  tegenrekening TEXT NOT NULL DEFAULT '',
+  omschrijving TEXT NOT NULL DEFAULT '',
+  referentie TEXT NOT NULL DEFAULT '',
+  sleutel TEXT NOT NULL UNIQUE,
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'gekoppeld', 'geboekt', 'genegeerd')),
+  factuur_id INTEGER REFERENCES facturen(id) ON DELETE SET NULL,
+  uitgave_id INTEGER REFERENCES uitgaven(id) ON DELETE SET NULL,
+  opbrengst_id INTEGER REFERENCES opbrengsten(id) ON DELETE SET NULL,
+  behandeling_ids TEXT,
+  ingelezen TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_bank_datum ON banktransacties(datum);
 CREATE INDEX IF NOT EXISTS idx_afs_datum ON afspraken(datum);
 CREATE INDEX IF NOT EXISTS idx_beh_datum ON behandelingen(datum);
 CREATE INDEX IF NOT EXISTS idx_beh_klant ON behandelingen(klant_id);

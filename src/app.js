@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { openDatabase, leesInstellingen, transactie, STANDAARD_INSTELLINGEN, KLEUREN } from './db.js';
 import { pdfRegels, herkenFactuur } from './herken.js';
 import { btwAangifte } from './btw.js';
+import { leesAfschrift } from './bank.js';
 import {
   CATEGORIEEN, BETAALWIJZEN, actiefTarief, btwUitInclusief, isGeldigeDatum,
   prijsOp, metEinddata, volgendFactuurnummer, dashboard, vandaag, round2,
@@ -23,7 +24,7 @@ import { mailConfig, mailIngesteld, verstuurMail, mailFoutTekst, MAILPROVIDERS }
 export const PRODUCT = 'B4B Praktijk';
 /** Modules die de beheerder per medewerker (en voor de hele praktijk) aan of uit kan zetten. */
 export const MODULES = [['dashboard', 'Dashboard'], ['agenda', 'Agenda'], ['behandelingen', 'Behandelingen'], ['klanten', 'Klanten'], ['facturen', 'Facturen'],
-  ['uitgaven', 'Uitgaven'], ['btw', 'Btw-aangifte'], ['assortiment', 'Assortiment'], ['instellingen', 'Instellingen']];
+  ['uitgaven', 'Uitgaven'], ['bank', 'Bank'], ['btw', 'Btw-aangifte'], ['assortiment', 'Assortiment'], ['instellingen', 'Instellingen']];
 const MODULE_IDS = MODULES.map((m) => m[0]);
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 
@@ -151,6 +152,7 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
     if (/^\/facturen/.test(p)) return ['facturen'];
     if (/^\/uitgaven/.test(p)) return ['uitgaven'];
     if (/^\/btw/.test(p)) return ['btw'];
+    if (/^\/bank/.test(p)) return ['bank'];
     if (/^\/(instellingen|mail\/test)/.test(p)) return ['instellingen'];
     if (/^\/onderdelen/.test(p)) return lezen ? null : ['instellingen'];
     const ex = p.match(/^\/export\/(\w+)/);
@@ -856,6 +858,7 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
   }));
   app.delete('/api/uitgaven/:id', h((req, res) => {
     const u = db.prepare('SELECT * FROM uitgaven WHERE id = ?').get(req.params.id) || fout(404, 'Uitgave niet gevonden');
+    db.prepare("UPDATE banktransacties SET status = 'open', uitgave_id = NULL WHERE uitgave_id = ?").run(u.id);
     db.prepare('DELETE FROM uitgaven WHERE id = ?').run(u.id);
     if (u.bon_bestand) fs.rm(path.join(bonDir, u.bon_bestand), { force: true }, () => {});
     res.json({ verwijderd: true });
@@ -876,7 +879,8 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
   app.get('/api/dashboard', h((req, res) => {
     const jaar = /^\d{4}$/.test(req.query.jaar || '') ? req.query.jaar : vandaag().slice(0, 4);
     const filter = isOnd(req.query.onderdeel) ? req.query.onderdeel : 'Totaal';
-    const B = db.prepare("SELECT datum, onderdeel, duur, prijs - btw AS prijs_excl FROM behandelingen WHERE substr(datum,1,4) = ?").all(jaar);
+    const B = db.prepare(`SELECT datum, onderdeel, duur, prijs - btw AS prijs_excl FROM behandelingen WHERE substr(datum,1,4) = ?
+      UNION ALL SELECT datum, onderdeel, 0, bedrag - btw FROM opbrengsten WHERE substr(datum,1,4) = ?`).all(jaar, jaar);
     const U = db.prepare("SELECT datum, onderdeel, bedrag - btw AS bedrag_excl FROM uitgaven WHERE substr(datum,1,4) = ?").all(jaar);
     const i = inst();
     const open = db.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM((SELECT SUM(prijs) FROM behandelingen b WHERE b.factuur_id = f.id)),0) AS bedrag
@@ -885,6 +889,149 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
     const jaren = db.prepare("SELECT DISTINCT substr(datum,1,4) AS j FROM behandelingen UNION SELECT DISTINCT substr(datum,1,4) FROM uitgaven ORDER BY 1").all().map((r) => r.j);
     if (!jaren.includes(jaar)) jaren.push(jaar);
     res.json({ jaar, filter, jaren, reserve_pct: Number(i.reserve_pct), open, nietGefactureerd, ...dashboard(B, U, Number(i.reserve_pct), filter, ondNamen()) });
+  }));
+
+
+  // ---------- Bank ----------
+  const bankUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024 } });
+  app.post('/api/bank/import', bankUpload.single('bestand'), h((req, res) => {
+    if (!req.file) fout(400, 'Kies een bankafschrift (CAMT.053, MT940 of CSV)');
+    let r;
+    try { r = leesAfschrift(req.file.buffer); } catch (e) { fout(400, e.message || 'Dit bestand kan ik niet lezen'); }
+    if (!r.transacties.length) fout(400, 'In dit bestand staan geen transacties die ik kan lezen. Download het afschrift als CAMT.053, MT940 of CSV.');
+    const ins = db.prepare(`INSERT OR IGNORE INTO banktransacties (rekening, datum, bedrag, tegenpartij, tegenrekening, omschrijving, referentie, sleutel)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+    const nieuw = transactie(db, () => r.transacties.reduce((n, t) => n + Number(ins.run(t.rekening, t.datum, t.bedrag, t.tegenpartij, t.tegenrekening, t.omschrijving, t.referentie, t.sleutel).changes), 0));
+    const auto = req.query.auto === '1' ? koppelZeker() : 0;
+    res.json({ formaat: r.formaat, gelezen: r.transacties.length, nieuw, al: r.transacties.length - nieuw, auto });
+  }));
+  const bankSql = `SELECT t.*, f.nummer AS factuur_nummer, u.leverancier AS uitgave_leverancier, u.factuurnummer AS uitgave_factuurnummer, o.omschrijving AS opbrengst_omschrijving
+    FROM banktransacties t LEFT JOIN facturen f ON f.id = t.factuur_id LEFT JOIN uitgaven u ON u.id = t.uitgave_id LEFT JOIN opbrengsten o ON o.id = t.opbrengst_id`;
+  const openFacturen = () => db.prepare(`${factuurSql} WHERE f.status <> 'betaald' AND f.id NOT IN (SELECT factuur_id FROM banktransacties WHERE factuur_id IS NOT NULL) ORDER BY f.datum`).all();
+  const losseUitgaven = () => db.prepare('SELECT * FROM uitgaven WHERE id NOT IN (SELECT uitgave_id FROM banktransacties WHERE uitgave_id IS NOT NULL) ORDER BY datum DESC').all();
+  const dagen = (a, b) => Math.abs((new Date(a) - new Date(b)) / 864e5);
+  const bevat = (tekstA, woord) => woord && woord.length > 2 && tekstA.toLowerCase().replace(/[^a-z0-9]/g, '').includes(woord.toLowerCase().replace(/[^a-z0-9]/g, ''));
+  // Voorstel voor één transactie: {soort, id, label, zeker} of een kostenboeking zoals eerder bij deze tegenpartij
+  const voorstelVoor = (t, cache) => {
+    const tekstT = `${t.omschrijving} ${t.tegenpartij}`;
+    if (t.bedrag > 0) {
+      const zelfde = cache.facturen.filter((f) => Math.abs(f.totaal - t.bedrag) < 0.005);
+      const metNr = zelfde.find((f) => f.nummer && tekstT.includes(f.nummer));
+      if (metNr) return { soort: 'factuur', id: metNr.id, label: `Factuur ${metNr.nummer} (${metNr.klant_naam})`, zeker: true };
+      const naam = zelfde.filter((f) => bevat(tekstT, f.klant_naam.split(' ').pop()));
+      if (naam.length === 1) return { soort: 'factuur', id: naam[0].id, label: `Factuur ${naam[0].nummer} (${naam[0].klant_naam})`, zeker: dagen(naam[0].datum, t.datum) <= 60 };
+      if (zelfde.length === 1) return { soort: 'factuur', id: zelfde[0].id, label: `Factuur ${zelfde[0].nummer} (${zelfde[0].klant_naam})`, zeker: false };
+      return null;
+    }
+    const zelfde = cache.uitgaven.filter((u) => Math.abs(u.bedrag + t.bedrag) < 0.005 && dagen(u.datum, t.datum) <= 90);
+    const metNr = zelfde.find((u) => u.factuurnummer && tekstT.includes(u.factuurnummer));
+    const lev = zelfde.filter((u) => bevat(tekstT, u.leverancier.split(/\s+/)[0]));
+    const kies = metNr || (lev.length === 1 ? lev[0] : null);
+    if (kies) return { soort: 'uitgave', id: kies.id, label: `Uitgave ${kies.leverancier}${kies.factuurnummer ? ' ' + kies.factuurnummer : ''} (${kies.datum})`, zeker: true };
+    if (zelfde.length === 1) return { soort: 'uitgave', id: zelfde[0].id, label: `Uitgave ${zelfde[0].leverancier} (${zelfde[0].datum})`, zeker: false };
+    const eerder = cache.geboekt.find((g) => g.tegenpartij && g.tegenpartij.toLowerCase() === t.tegenpartij.toLowerCase());
+    if (eerder) return { soort: 'kosten', onderdeel: eerder.onderdeel, categorie: eerder.categorie, label: `Kosten: ${eerder.categorie} (${eerder.onderdeel}), zoals eerder`, zeker: false };
+    return null;
+  };
+  const bankCache = () => ({
+    facturen: openFacturen(), uitgaven: losseUitgaven(),
+    geboekt: db.prepare(`SELECT t.tegenpartij, u.onderdeel, u.categorie FROM banktransacties t JOIN uitgaven u ON u.id = t.uitgave_id WHERE t.status = 'geboekt' ORDER BY t.datum DESC`).all(),
+  });
+  app.get('/api/bank', h((req, res) => {
+    const w = [], p = [];
+    if (['open', 'gekoppeld', 'geboekt', 'genegeerd'].includes(req.query.status)) { w.push('t.status = ?'); p.push(req.query.status); }
+    if (req.query.van) { w.push('t.datum >= ?'); p.push(datumVeld(req.query.van, 'Van')); }
+    if (req.query.tot) { w.push('t.datum <= ?'); p.push(datumVeld(req.query.tot, 'Tot')); }
+    const L = db.prepare(`${bankSql} ${w.length ? 'WHERE ' + w.join(' AND ') : ''} ORDER BY t.datum DESC, t.id DESC LIMIT 2000`).all(...p);
+    const cache = bankCache();
+    const tellen = Object.fromEntries(db.prepare('SELECT status, COUNT(*) AS n FROM banktransacties GROUP BY status').all().map((r) => [r.status, r.n]));
+    res.json({ tellen, transacties: L.map((t) => ({ ...t, behandeling_ids: t.behandeling_ids ? JSON.parse(t.behandeling_ids) : null, voorstel: t.status === 'open' ? voorstelVoor(t, cache) : null })) });
+  }));
+  // Mogelijke koppelingen voor één transactie (om zelf te kiezen)
+  app.get('/api/bank/:id/kandidaten', h((req, res) => {
+    const t = db.prepare('SELECT * FROM banktransacties WHERE id = ?').get(req.params.id) || fout(404, 'Transactie niet gevonden');
+    const dicht = (a, b) => Math.abs(Math.abs(a.bedrag ?? a.totaal) - Math.abs(t.bedrag)) - (dagen(a.datum, t.datum) < 45 ? 0.001 : 0);
+    if (t.bedrag > 0) {
+      const gekoppeld = new Set(db.prepare('SELECT behandeling_ids FROM banktransacties WHERE behandeling_ids IS NOT NULL').all().flatMap((r) => JSON.parse(r.behandeling_ids)));
+      const beh = db.prepare(`${behSql} WHERE b.factuur_id IS NULL AND b.datum BETWEEN date(?, '-90 days') AND date(?, '+7 days') ORDER BY b.datum DESC`).all(t.datum, t.datum).filter((b) => !gekoppeld.has(b.id));
+      return res.json({ facturen: openFacturen().sort((a, b) => dicht(a) - dicht(b)).slice(0, 30), behandelingen: beh.slice(0, 60) });
+    }
+    res.json({ uitgaven: losseUitgaven().sort((a, b) => dicht(a) - dicht(b)).slice(0, 30) });
+  }));
+  // Body: {soort: factuur|uitgave|behandelingen|kosten|opbrengst|negeren, ...}
+  function koppel(t, b) {
+    if (t.status !== 'open') fout(409, 'Deze transactie is al verwerkt. Maak dat eerst ongedaan.');
+    const zet = (status, velden = {}) => db.prepare(`UPDATE banktransacties SET status = ?, factuur_id = ?, uitgave_id = ?, opbrengst_id = ?, behandeling_ids = ? WHERE id = ?`)
+      .run(status, velden.factuur_id ?? null, velden.uitgave_id ?? null, velden.opbrengst_id ?? null, velden.behandeling_ids ?? null, t.id);
+    return transactie(db, () => {
+      if (b.soort === 'negeren') return zet('genegeerd');
+      if (b.soort === 'factuur') {
+        if (t.bedrag <= 0) fout(400, 'Een betaling kan niet aan een verkoopfactuur worden gekoppeld');
+        const f = db.prepare(`${factuurSql} WHERE f.id = ?`).get(b.factuur_id) || fout(400, 'Kies een factuur');
+        if (db.prepare('SELECT 1 FROM banktransacties WHERE factuur_id = ?').get(f.id)) fout(409, 'Deze factuur is al aan een andere bankontvangst gekoppeld');
+        db.prepare("UPDATE facturen SET status = 'betaald', betaald_op = ?, betaalwijze = 'Bank', verzonden_op = COALESCE(verzonden_op, ?) WHERE id = ?").run(t.datum, t.datum, f.id);
+        return zet('gekoppeld', { factuur_id: f.id });
+      }
+      if (b.soort === 'behandelingen') {
+        if (t.bedrag <= 0) fout(400, 'Een betaling kan niet aan een behandeling worden gekoppeld');
+        const ids = (Array.isArray(b.ids) ? b.ids : []).map(Number).filter((id) => db.prepare('SELECT 1 FROM behandelingen WHERE id = ? AND factuur_id IS NULL').get(id));
+        if (!ids.length) fout(400, 'Kies een of meer behandelingen zonder factuur');
+        return zet('gekoppeld', { behandeling_ids: JSON.stringify(ids) });
+      }
+      if (b.soort === 'uitgave') {
+        if (t.bedrag >= 0) fout(400, 'Een ontvangst kan niet aan een inkoopfactuur worden gekoppeld');
+        const u = db.prepare('SELECT * FROM uitgaven WHERE id = ?').get(b.uitgave_id) || fout(400, 'Kies een inkoopfactuur');
+        if (db.prepare('SELECT 1 FROM banktransacties WHERE uitgave_id = ?').get(u.id)) fout(409, 'Deze uitgave is al aan een andere betaling gekoppeld');
+        db.prepare("UPDATE uitgaven SET betaalwijze = 'Bank' WHERE id = ? AND betaalwijze IS NULL").run(u.id);
+        return zet('gekoppeld', { uitgave_id: u.id });
+      }
+      if (b.soort === 'kosten') {
+        if (t.bedrag >= 0) fout(400, 'Van een ontvangst maak je een opbrengstboeking');
+        const u = uitgaveUit({
+          datum: t.datum, leverancier: b.leverancier ?? t.tegenpartij, factuurnummer: b.factuurnummer || '', onderdeel: b.onderdeel || 'Algemeen',
+          categorie: b.categorie || 'Overig', omschrijving: b.omschrijving ?? t.omschrijving, bedrag: -t.bedrag, btw: b.btw, betaalwijze: 'Bank',
+        });
+        const r = db.prepare(`INSERT INTO uitgaven (${Object.keys(u).join(',')}) VALUES (${Object.keys(u).map(() => '?').join(',')})`).run(...Object.values(u));
+        return zet('geboekt', { uitgave_id: Number(r.lastInsertRowid) });
+      }
+      if (b.soort === 'opbrengst') {
+        if (t.bedrag <= 0) fout(400, 'Van een betaling maak je een kostenboeking');
+        const onderdeel = isOnd(b.onderdeel) ? b.onderdeel : fout(400, 'Kies een onderdeel');
+        const tarief = b.btw_tarief !== undefined && b.btw_tarief !== '' ? Number(b.btw_tarief) : actiefTarief(inst());
+        if (!(tarief >= 0 && tarief < 1)) fout(400, 'Ongeldig btw-tarief');
+        const r = db.prepare('INSERT INTO opbrengsten (datum, omschrijving, onderdeel, bedrag, btw_tarief, btw) VALUES (?, ?, ?, ?, ?, ?)')
+          .run(t.datum, tekst(b.omschrijving ?? `${t.tegenpartij} ${t.omschrijving}`, 300), onderdeel, t.bedrag, tarief, btwUitInclusief(t.bedrag, tarief));
+        return zet('geboekt', { opbrengst_id: Number(r.lastInsertRowid) });
+      }
+      fout(400, 'Onbekende koppeling');
+    });
+  }
+  function koppelZeker() {
+    const cache = bankCache();
+    let n = 0;
+    for (const t of db.prepare("SELECT * FROM banktransacties WHERE status = 'open' ORDER BY datum").all()) {
+      const v = voorstelVoor(t, cache);
+      if (!v?.zeker || !['factuur', 'uitgave'].includes(v.soort)) continue;
+      try { koppel(t, v.soort === 'factuur' ? { soort: 'factuur', factuur_id: v.id } : { soort: 'uitgave', uitgave_id: v.id }); n++; } catch { continue; }
+      if (v.soort === 'factuur') cache.facturen = cache.facturen.filter((f) => f.id !== v.id); else cache.uitgaven = cache.uitgaven.filter((u) => u.id !== v.id);
+    }
+    return n;
+  }
+  app.post('/api/bank/auto', h((_req, res) => res.json({ gekoppeld: koppelZeker() })));
+  app.post('/api/bank/:id/koppel', h((req, res) => {
+    const t = db.prepare('SELECT * FROM banktransacties WHERE id = ?').get(req.params.id) || fout(404, 'Transactie niet gevonden');
+    koppel(t, req.body || {});
+    res.json(db.prepare(`${bankSql} WHERE t.id = ?`).get(t.id));
+  }));
+  app.post('/api/bank/:id/ontkoppel', h((req, res) => {
+    const t = db.prepare('SELECT * FROM banktransacties WHERE id = ?').get(req.params.id) || fout(404, 'Transactie niet gevonden');
+    transactie(db, () => {
+      if (t.factuur_id) db.prepare("UPDATE facturen SET status = 'verzonden', betaald_op = NULL, betaalwijze = NULL WHERE id = ?").run(t.factuur_id);
+      db.prepare("UPDATE banktransacties SET status = 'open', factuur_id = NULL, uitgave_id = NULL, opbrengst_id = NULL, behandeling_ids = NULL WHERE id = ?").run(t.id);
+      if (t.status === 'geboekt' && t.uitgave_id) db.prepare('DELETE FROM uitgaven WHERE id = ?').run(t.uitgave_id);
+      if (t.status === 'geboekt' && t.opbrengst_id) db.prepare('DELETE FROM opbrengsten WHERE id = ?').run(t.opbrengst_id);
+    });
+    res.json(db.prepare(`${bankSql} WHERE t.id = ?`).get(t.id));
   }));
 
   // ---------- Btw-aangifte ----------
@@ -901,10 +1048,12 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
       ? db.prepare(`${regels} WHERE f.status = 'betaald' AND f.betaald_op BETWEEN ? AND ?`).all(van, tot)
       : db.prepare(`${regels} WHERE b.factuur_id IS NOT NULL AND f.datum BETWEEN ? AND ?`).all(van, tot);
     const uitgaven = db.prepare('SELECT id, datum, leverancier, factuurnummer, omschrijving, bedrag, btw FROM uitgaven WHERE datum BETWEEN ? AND ? ORDER BY datum').all(van, tot);
+    const overig = db.prepare("SELECT id, datum, omschrijving, onderdeel, bedrag AS prijs, btw, btw_tarief, 'overige opbrengst' AS factuur_nummer, '' AS klant FROM opbrengsten WHERE datum BETWEEN ? AND ?").all(van, tot);
     const jaar = van.slice(0, 4);
-    const jaaromzet = db.prepare('SELECT COALESCE(SUM(prijs - btw), 0) AS n FROM behandelingen WHERE substr(datum,1,4) = ?').get(jaar).n;
+    const jaaromzet = db.prepare('SELECT COALESCE(SUM(prijs - btw), 0) AS n FROM behandelingen WHERE substr(datum,1,4) = ?').get(jaar).n
+      + db.prepare('SELECT COALESCE(SUM(bedrag - btw), 0) AS n FROM opbrengsten WHERE substr(datum,1,4) = ?').get(jaar).n;
     res.json({ van, tot, stelsel, regeling: i.btw_regeling, kor: i.btw_regeling !== 'BTW-plichtig', jaar, jaaromzet: round2(jaaromzet),
-      ...btwAangifte([...opFactuur, ...los], uitgaven) });
+      ...btwAangifte([...opFactuur, ...los, ...overig], uitgaven) });
   }));
 
   // ---------- Export (CSV, opent in Excel) ----------

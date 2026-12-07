@@ -156,7 +156,7 @@ export async function leesExcel(buffer, bestaandeDiensten = [], onderdelen = OND
 export function overschrijf(db, data, vanaf) {
   db.exec('BEGIN');
   try {
-    db.exec('DELETE FROM afspraken; DELETE FROM behandelingen; DELETE FROM facturen; DELETE FROM uitgaven; DELETE FROM prijzen; DELETE FROM diensten; DELETE FROM klanten;');
+    db.exec('DELETE FROM afspraken; UPDATE banktransacties SET status = \'open\', factuur_id = NULL, uitgave_id = NULL, opbrengst_id = NULL, behandeling_ids = NULL WHERE status IN (\'gekoppeld\', \'geboekt\'); DELETE FROM opbrengsten; DELETE FROM behandelingen; DELETE FROM facturen; DELETE FROM uitgaven; DELETE FROM prijzen; DELETE FROM diensten; DELETE FROM klanten;');
     db.exec("DELETE FROM sqlite_sequence WHERE name IN ('afspraken','behandelingen','facturen','uitgaven','diensten','klanten')");
     const k = db.prepare(`INSERT INTO klanten (id, voornaam, achternaam, straat, huisnummer, postcode, plaats, email, telefoon, geboortedatum, opmerking)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
