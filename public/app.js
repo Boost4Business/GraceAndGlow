@@ -148,7 +148,7 @@ const VIEWS = {
       <div class="kpi"><span>Winst vóór belasting</span><b>${eur0(t.winst)}</b></div>
       <div class="kpi"><span>Reserve belasting (${Math.round(d.reserve_pct * 100)}%)</span><b>${eur0(t.reserve)}</b></div>
       <div class="kpi"><span>Netto per uur</span><b>${eur(t.netto_per_uur)}</b></div>
-      <div class="kpi"><span>Openstaande facturen</span><b>${d.open.n} · ${eur0(d.open.bedrag)}</b></div>
+      <div class="kpi"><span>Openstaande facturen</span><b>${eur0(d.open.bedrag)}</b></div>
     </div>
     <div class="grid2">
       <div class="card"><div class="head" style="margin:0 0 12px"><h2>Per maand</h2><div class="seg" role="group" aria-label="Onderdeel">${['Totaal', ...META.onderdelen].map((o) => `<button data-ond="${o}" class="${filt.onderdeel === o ? 'on' : ''}">${o}</button>`).join('')}</div></div>
