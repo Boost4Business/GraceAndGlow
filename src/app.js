@@ -11,6 +11,7 @@ import {
   AFRONDINGEN, prijsMetProcent, dagErvoor,
 } from './rules.js';
 import { factuurPdf } from './pdf.js';
+import { backupMiddleware } from './backup.js';
 import { mailConfig, mailIngesteld, verstuurMail, mailFoutTekst, MAILPROVIDERS } from './mail.js';
 
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
@@ -22,7 +23,7 @@ const fout = (status, bericht) => { throw new Fout(status, bericht); };
 
 const hash = (s) => crypto.createHash('sha256').update(String(s)).digest();
 
-export function createApp({ dataDir, wachtwoord, cookieSecure = false, env = process.env }) {
+export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir, env = process.env }) {
   if (!wachtwoord) throw new Error('ADMIN_PASSWORD is verplicht');
   const db = openDatabase(dataDir);
   const bonDir = path.join(dataDir, 'bonnen');
@@ -38,6 +39,7 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, env = pro
 
   const app = express();
   app.disable('x-powered-by');
+  if (backupDir !== false) app.use(backupMiddleware(db, dataDir, backupDir || path.join(dataDir, 'backups')));
   app.use(express.json({ limit: '1mb' }));
   app.use((_req, res, next) => {
     res.set('X-Content-Type-Options', 'nosniff');

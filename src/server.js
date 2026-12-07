@@ -5,6 +5,7 @@ const app = createApp({
   dataDir: process.env.DATA_DIR || './data',
   wachtwoord: process.env.ADMIN_PASSWORD,
   cookieSecure: process.env.COOKIE_SECURE === 'true',
+  backupDir: process.env.BACKUP_DIR || undefined,
 });
 if (process.env.TRUST_PROXY === 'true') app.set('trust proxy', 1);
 
