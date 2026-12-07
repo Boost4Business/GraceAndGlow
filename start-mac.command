@@ -41,7 +41,13 @@ for IF in en0 en1 en2; do IP=$(ipconfig getifaddr "$IF" 2>/dev/null) && [ -n "$I
 NAAM=$(scutil --get LocalHostName 2>/dev/null) && ADRESSEN="$ADRESSEN,http://$NAAM.local:$PORT"
 export APP_ADRESSEN="${ADRESSEN#,}"
 
-echo "Grace and Glow wordt gestart (de eerste keer duurt dit een paar minuten)..."
+echo "B4B Praktijk wordt gestart (de eerste keer duurt dit een paar minuten)..."
+# Een losse, oude container met dezelfde naam (niet van dit project) blokkeert het starten: die opruimen.
+# De gegevens staan in een apart volume en blijven bewaard.
+OUD=$(docker ps -aq --filter "name=^grace-and-glow$" 2>/dev/null)
+if [ -n "$OUD" ] && [ "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$OUD" 2>/dev/null)" != "grace-and-glow" ]; then
+  docker rm -f "$OUD" >/dev/null 2>&1
+fi
 docker compose up -d --build || { echo "Starten mislukt."; read -r -p "Druk op Enter"; exit 1; }
 echo "Wachten tot de app klaar is..."
 for _ in $(seq 1 60); do
@@ -54,7 +60,7 @@ if ! curl -fs "http://localhost:$PORT/api/health" >/dev/null 2>&1; then
 fi
 open "http://localhost:$PORT"
 echo
-echo "Grace and Glow draait."
+echo "B4B Praktijk draait."
 echo "Op deze computer: http://localhost:$PORT"
 echo "Op je telefoon of tablet (zelfde wifi):"
 echo "$APP_ADRESSEN" | tr ',' '\n' | sed 's/^/  /'

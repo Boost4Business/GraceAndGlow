@@ -51,7 +51,13 @@ $ips = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
 $adressen = ($ips | ForEach-Object { "http://${_}:$port" }) + "http://$($env:COMPUTERNAME.ToLower()):$port"
 $env:APP_ADRESSEN = ($adressen -join ',')
 
-Write-Host 'Grace and Glow wordt gestart (de eerste keer duurt dit een paar minuten)...'
+Write-Host 'B4B Praktijk wordt gestart (de eerste keer duurt dit een paar minuten)...'
+# Een losse, oude container met dezelfde naam (niet van dit project) blokkeert het starten: die opruimen.
+$oud = docker ps -aq --filter 'name=^grace-and-glow$' 2>$null
+if ($oud) {
+  $proj = docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' $oud 2>$null
+  if ($proj -ne 'grace-and-glow') { docker rm -f $oud | Out-Null }
+}
 docker compose up -d --build
 if ($LASTEXITCODE -ne 0) { Write-Host 'Starten mislukt. Kijk in Docker Desktop bij Containers voor de foutmelding.' -ForegroundColor Red; exit 1 }
 
@@ -63,7 +69,7 @@ for ($i = 0; $i -lt 60; $i++) {
 if (-not $klaar) { Write-Host 'De app reageert nog niet. Laatste meldingen:' -ForegroundColor Red; docker compose logs --tail 20 app; exit 1 }
 Start-Process "http://localhost:$port"
 Write-Host ''
-Write-Host 'Grace and Glow draait.' -ForegroundColor Green
+Write-Host 'B4B Praktijk draait.' -ForegroundColor Green
 Write-Host "Op deze computer: http://localhost:$port"
 Write-Host 'Op je telefoon of tablet (zelfde wifi):'
 $adressen | ForEach-Object { Write-Host "  $_" }
