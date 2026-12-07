@@ -100,7 +100,9 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
     res.set('Set-Cookie', `${COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`);
     res.json({ ok: true });
   });
-  app.get('/api/health', (_req, res) => res.json({ ok: true }));
+  // 'gestart' laat zien wanneer deze versie is opgestart (handig om te controleren of een update online staat)
+  const gestart = new Date().toISOString();
+  app.get('/api/health', (_req, res) => res.json({ ok: true, gestart }));
   // Handelsnamen voor inlogscherm, titel en app-icoon (openbaar: dit zijn de namen op de gevel)
   const logoDir = path.join(dataDir, 'logos');
   const onderdelen = () => db.prepare('SELECT * FROM onderdelen ORDER BY volgorde, id').all();
