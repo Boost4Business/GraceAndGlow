@@ -8,7 +8,7 @@ const lokaleDatum = (d = new Date()) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
 /**
- * Maakt hooguit één keer per dag een kopie van de database (VACUUM INTO) en kopieert nieuwe bonnen.
+ * Maakt hooguit één keer per dag een kopie van de database (VACUUM INTO) en kopieert nieuwe bonnen en logo's.
  * Bewaart de kopieën van de laatste 30 dagen en de eerste kopie van elke maand.
  * Geeft het pad van de nieuwe kopie terug, of null als er vandaag al een was.
  */
@@ -23,14 +23,15 @@ export function dagelijkseBackup(db, dataDir, backupDir, nu = new Date()) {
   db.prepare('VACUUM INTO ?').run(tijdelijk);
   fs.renameSync(tijdelijk, doel);
 
-  // Bonnen veranderen nooit; alleen nieuwe bestanden kopiëren.
-  const bonDir = path.join(dataDir, 'bonnen');
-  if (fs.existsSync(bonDir)) {
-    const bonBackup = path.join(backupDir, 'bonnen');
-    fs.mkdirSync(bonBackup, { recursive: true });
-    for (const f of fs.readdirSync(bonDir)) {
-      const naar = path.join(bonBackup, f);
-      if (!fs.existsSync(naar)) fs.copyFileSync(path.join(bonDir, f), naar);
+  // Bonnen en logo's veranderen nooit (een nieuw logo krijgt een nieuwe naam); alleen nieuwe bestanden kopiëren.
+  for (const map of ['bonnen', 'logos']) {
+    const bron = path.join(dataDir, map);
+    if (!fs.existsSync(bron)) continue;
+    const kopie = path.join(backupDir, map);
+    fs.mkdirSync(kopie, { recursive: true });
+    for (const f of fs.readdirSync(bron)) {
+      const naar = path.join(kopie, f);
+      if (!fs.existsSync(naar)) fs.copyFileSync(path.join(bron, f), naar);
     }
   }
 

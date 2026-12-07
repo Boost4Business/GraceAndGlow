@@ -1,11 +1,6 @@
 import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import PDFDocument from 'pdfkit';
 
-const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
-/** Logo van een onderdeel (public/logo-<onderdeel>.png), of null als er geen is. */
-const logoVan = (key) => { const f = path.join(PUBLIC, `logo-${key}.png`); return fs.existsSync(f) ? f : null; };
 
 const eur = (n) => '€ ' + Number(n).toLocaleString('nl-NL', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const dnl = (s) => {
@@ -13,11 +8,11 @@ const dnl = (s) => {
   const [y, m, d] = s.split('-').map(Number);
   return new Date(y, m - 1, d).toLocaleDateString('nl-NL', { day: 'numeric', month: 'long', year: 'numeric' });
 };
-const BERRY = '#8c1d4f';
+const STANDAARD_KLEUR = '#8c1d4f';
 const MUTE = '#76606b';
 
-/** Maakt de factuur als PDF-buffer. f = factuur met klant, regels en instellingen. */
-export function factuurPdf(f, inst) {
+/** Maakt de factuur als PDF-buffer. f = factuur met klant en regels; ond = {handelsnaam, ondertitel, logo (pad), kleur} van het onderdeel. */
+export function factuurPdf(f, inst, ond = {}) {
   return new Promise((resolve, reject) => {
     const doc = new PDFDocument({ size: 'A4', margin: 50, info: { Title: `Factuur ${f.nummer}` } });
     const chunks = [];
@@ -25,12 +20,12 @@ export function factuurPdf(f, inst) {
     doc.on('end', () => resolve(Buffer.concat(chunks)));
     doc.on('error', reject);
 
-    const key = f.onderdeel.toLowerCase();
-    const handelsnaam = inst[`naam_${key}`] || f.onderdeel;
-    const ondertitel = inst[`ondertitel_${key}`] || '';
+    const handelsnaam = ond.handelsnaam || f.onderdeel;
+    const ondertitel = ond.ondertitel || '';
+    const BERRY = /^#[0-9a-f]{6}$/i.test(ond.kleur || '') ? ond.kleur : STANDAARD_KLEUR;
     const L = 50, W = 495;
 
-    const logo = logoVan(key);
+    const logo = ond.logo && fs.existsSync(ond.logo) ? ond.logo : null;
     if (logo) doc.image(logo, L + W - 90, 36, { fit: [90, 90] });
     doc.fillColor(BERRY).font('Helvetica-Bold').fontSize(22).text(handelsnaam, L, 50, { width: logo ? W - 110 : W });
     if (ondertitel) doc.fillColor(MUTE).font('Helvetica').fontSize(10).text(ondertitel);

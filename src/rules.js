@@ -1,6 +1,7 @@
 // Rekenregels van Grace and Glow (zie functionele omschrijving, sectie 7).
 // Puur: geen database, zodat ze los te testen zijn.
 
+// Oorspronkelijke onderdelen; in de app komen de onderdelen uit de tabel onderdelen (Instellingen → Praktijk)
 export const ONDERDELEN = ['Nagelstyling', 'Kleuradvies', 'Coaching'];
 export const UITGAVE_ONDERDELEN = [...ONDERDELEN, 'Algemeen'];
 export const CATEGORIEEN = ['Producten', 'Apparatuur', 'Opleiding', 'Marketing', 'Reiskosten', 'Huisvesting', 'Administratie', 'Overig'];
@@ -77,13 +78,13 @@ export function volgendFactuurnummer(bestaande, jaar) {
  * uitgaven: {datum, onderdeel, bedrag_excl}
  * Algemene kosten worden per onderdeel naar rato van de omzet verdeeld.
  */
-export function dashboard(behandelingen, uitgaven, reservePct, onderdeelFilter = 'Totaal') {
+export function dashboard(behandelingen, uitgaven, reservePct, onderdeelFilter = 'Totaal', onderdelen = ONDERDELEN) {
   const som = (arr, f) => arr.reduce((s, x) => s + f(x), 0);
   const omzetTot = som(behandelingen, (b) => b.prijs_excl);
   const algemeen = som(uitgaven.filter((u) => u.onderdeel === 'Algemeen'), (u) => u.bedrag_excl);
   const reserve = (w) => Math.max(0, w * reservePct);
 
-  const perOnderdeel = ONDERDELEN.map((o) => {
+  const perOnderdeel = onderdelen.map((o) => {
     const B = behandelingen.filter((b) => b.onderdeel === o);
     const omzet = som(B, (b) => b.prijs_excl);
     const direct = som(uitgaven.filter((u) => u.onderdeel === o), (u) => u.bedrag_excl);

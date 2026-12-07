@@ -14,7 +14,7 @@ const api = async (method, url, body) => {
 
 before(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gg-'));
-  const app = createApp({ dataDir: dir, wachtwoord: 'geheim' });
+  const app = createApp({ dataDir: dir, wachtwoord: 'geheim', profiel: 'grace-and-glow' });
   server = app.listen(0);
   await new Promise((r) => server.once('listening', r));
   base = `http://127.0.0.1:${server.address().port}`;
@@ -210,7 +210,8 @@ test('importeren uit Excel: eerst voorbeeld, dan back-up en overschrijven', asyn
   assert.equal(beh.find((x) => x.id === 1).duur, 2); // duur van bestaande dienst met dezelfde naam
   assert.equal((await api('GET', '/api/facturen')).body.length, 0);
   const inst = (await api('GET', '/api/instellingen')).body;
-  assert.equal(inst.naam_kleuradvies, 'de kleurencoach'); assert.equal(inst.ondertitel_kleuradvies, 'praktijk voor kleuradviezen');
+  const ka = (await api('GET', '/api/onderdelen')).body.find((o) => o.naam === 'Kleuradvies');
+  assert.equal(ka.handelsnaam, 'de kleurencoach'); assert.equal(ka.ondertitel, 'praktijk voor kleuradviezen');
   assert.equal(inst.kvk, '08172734'); assert.equal(inst.telefoon, '0612345678');
   assert.equal((await api('GET', '/api/gebruikers')).status, 200); // gebruikers blijven
 });
@@ -251,4 +252,100 @@ test('agenda: plannen, overlap, verzetten, annuleren en afronden tot behandeling
   const k2 = (await api('POST', '/api/klanten', { voornaam: 'Guus' })).body;
   await api('POST', '/api/afspraken', { datum: '2026-12-11', begin: '09:00', klant_id: k2.id, diensten: [d[0].id] });
   assert.equal((await api('DELETE', `/api/klanten/${k2.id}`)).body.verwijderd, true);
+});
+
+test('modules per medewerker: menu en server volgen wat aan staat', async () => {
+  const beheer = cookie;
+  const login = async (gebruikersnaam, wachtwoord) => {
+    const r = await fetch(base + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gebruikersnaam, wachtwoord }) });
+    return (r.headers.get('set-cookie') || '').split(';')[0];
+  };
+  const g = (await api('POST', '/api/gebruikers', { naam: 'Mia', gebruikersnaam: 'mia', wachtwoord: 'welkom123', modules: ['agenda', 'onzin'] })).body;
+  assert.equal(g.modules, '["agenda"]');
+  cookie = await login('mia', 'welkom123');
+  await api('POST', '/api/wachtwoord', { huidig: 'welkom123', nieuw: 'eigengeheim1' });
+  assert.deepEqual((await api('GET', '/api/me')).body.modules, ['agenda']);
+  assert.equal((await api('GET', '/api/afspraken')).status, 200);
+  assert.equal((await api('GET', '/api/klanten')).status, 200, 'klanten kiezen mag vanuit de agenda');
+  assert.equal((await api('GET', '/api/diensten')).status, 200);
+  assert.equal((await api('PUT', '/api/klanten/1', { voornaam: 'X' })).status, 403);
+  assert.equal((await api('GET', '/api/dashboard')).status, 403);
+  assert.equal((await api('GET', '/api/facturen')).status, 403);
+  assert.equal((await api('GET', '/api/uitgaven')).status, 403);
+  assert.equal((await api('GET', '/api/export/uitgaven.csv')).status, 403);
+  assert.equal((await api('PUT', '/api/instellingen', { eigenaar: 'X' })).status, 403);
+  // module voor de hele praktijk uit: ook de beheerder ziet hem niet meer
+  cookie = beheer;
+  await api('PUT', '/api/instellingen', { modules_uit: 'agenda,instellingen' });
+  assert.equal((await api('GET', '/api/afspraken')).status, 403);
+  assert.ok((await api('GET', '/api/me')).body.modules.includes('instellingen'), 'instellingen kan niet uit');
+  await api('PUT', '/api/instellingen', { modules_uit: '' });
+  await api('PUT', '/api/gebruikers/' + g.id, { modules: null });
+  assert.equal((await api('GET', '/api/gebruikers')).body.find((x) => x.id === g.id).modules, null);
+});
+
+test('onderdelen: toevoegen, hernoemen met historie, logo, niet weg als gebruikt', async () => {
+  const L = (await api('GET', '/api/onderdelen')).body;
+  assert.deepEqual(L.map((o) => o.naam), ['Nagelstyling', 'Kleuradvies', 'Coaching']);
+  const n = (await api('POST', '/api/onderdelen', { naam: 'Massage', handelsnaam: 'Rust & Zo' })).body;
+  assert.equal(n.gebruikt, 0);
+  assert.equal((await api('POST', '/api/onderdelen', { naam: 'algemeen' })).status, 400);
+  const d = (await api('POST', '/api/diensten', { naam: 'Ontspanningsmassage', onderdeel: 'Massage', duur: 1, prijs: 60, van: '2026-01-01' }));
+  assert.equal(d.status, 201, JSON.stringify(d.body));
+  assert.equal((await api('PUT', `/api/onderdelen/${n.id}`, { naam: 'Massages' })).status, 200);
+  assert.equal((await api('GET', '/api/diensten')).body.find((x) => x.naam === 'Ontspanningsmassage').onderdeel, 'Massages');
+  assert.equal((await api('DELETE', `/api/onderdelen/${n.id}`)).status, 409);
+  // logo: alleen PNG of JPG
+  const png = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360000002000100ffff03000006000557bfabd40000000049454e44ae426082', 'hex');
+  const stuur = async (buf, naam) => { const fd = new FormData(); fd.append('logo', new Blob([buf]), naam); const r = await fetch(`${base}/api/onderdelen/${n.id}/logo`, { method: 'POST', headers: { cookie }, body: fd }); return { status: r.status, body: await r.json() }; };
+  assert.equal((await stuur(Buffer.from('<svg/>'), 'x.svg')).status, 400);
+  const met = await stuur(png, 'logo.png');
+  assert.equal(met.status, 200);
+  assert.match(met.body.logo, /^\/logo\/logo-\d+-[0-9a-f]+\.png$/);
+  assert.equal((await fetch(base + met.body.logo)).status, 200, 'logo is openbaar voor het inlogscherm');
+  assert.ok((await api('GET', '/api/merk')).body.namen.some((m) => m.naam === 'Rust & Zo' && m.logo));
+});
+
+test('btw-aangifte: rubrieken, afronding en factuur- of kasstelsel', async () => {
+  await api('PUT', '/api/instellingen', { btw_regeling: 'BTW-plichtig', btw_tarief: '0.21' });
+  const k = (await api('POST', '/api/klanten', { voornaam: 'Btw', achternaam: 'Klant' })).body;
+  const d = (await api('GET', '/api/diensten')).body.find((x) => x.actief);
+  // los afgerekend (zonder factuur) en een factuur die pas in een volgend kwartaal wordt betaald
+  await api('POST', '/api/behandelingen', { datum: '2027-02-10', klant_id: k.id, regels: [{ dienst_id: d.id, prijs: 121 }] });
+  const f = (await api('POST', '/api/behandelingen', { datum: '2027-03-20', klant_id: k.id, factureren: true, regels: [{ dienst_id: d.id, prijs: 60.5 }] })).body.facturen[0];
+  await api('POST', `/api/facturen/${f.id}/status`, { status: 'betaald', betaalwijze: 'Bank', betaald_op: '2027-04-02' });
+  await api('POST', '/api/uitgaven', { datum: '2027-01-15', leverancier: 'Groothandel', onderdeel: 'Algemeen', categorie: 'Producten', bedrag: 24.2, btw: 4.2 });
+  const fac = (await api('GET', '/api/btw?van=2027-01-01&tot=2027-03-31&stelsel=factuur')).body;
+  const r1a = fac.rubrieken.find((r) => r.code === '1a');
+  assert.deepEqual([r1a.exact.omzet, r1a.exact.btw], [150, 31.5]);
+  assert.deepEqual([r1a.omzet, r1a.btw], [150, 31], 'btw naar beneden afgerond');
+  assert.equal(fac['5b'], 5, 'voorbelasting naar boven afgerond');
+  assert.equal(fac['5g'], 26);
+  const kas = (await api('GET', '/api/btw?van=2027-01-01&tot=2027-03-31&stelsel=kas')).body;
+  assert.equal(kas.rubrieken.find((r) => r.code === '1a').exact.omzet, 100, 'onbetaalde factuur telt bij kasstelsel nog niet');
+  const q2 = (await api('GET', '/api/btw?van=2027-04-01&tot=2027-06-30&stelsel=kas')).body;
+  assert.equal(q2.rubrieken.find((r) => r.code === '1a').exact.omzet, 50);
+  assert.equal(fac.kor, false);
+  await api('PUT', '/api/instellingen', { btw_regeling: 'KOR' });
+});
+
+test('inkoopfactuur uit PDF: voorstel, bon blijft bewaard, dubbel gemeld', async () => {
+  const { maakVoorbeeldfactuur } = await import('./voorbeeldfactuur.js');
+  const pdf = await maakVoorbeeldfactuur();
+  const fd = new FormData(); fd.append('bon', new Blob([pdf], { type: 'application/pdf' }), 'factuur.pdf');
+  const r = await (await fetch(base + '/api/uitgaven/herken', { method: 'POST', headers: { cookie }, body: fd })).json();
+  assert.equal(r.tekst, true);
+  assert.deepEqual(
+    [r.voorstel.leverancier, r.voorstel.datum, r.voorstel.factuurnummer, r.voorstel.bedrag, r.voorstel.btw],
+    ['NailSupplies Nederland B.V.', '2026-12-03', 'NS-2026-04817', 91.36, 15.86]);
+  const u = (await api('POST', '/api/uitgaven', { ...r.voorstel, onderdeel: 'Nagelstyling', bon_bestand: r.bon_bestand, bon_naam: r.bon_naam })).body;
+  assert.equal(u.bon_bestand, r.bon_bestand); assert.equal(u.btw, 15.86); assert.equal(u.dubbel, false);
+  assert.equal((await api('GET', `/api/uitgaven/${u.id}/bon`)).status, 200);
+  // tweede keer dezelfde factuur: herkend als dubbel, leverancier en indeling als de vorige
+  const fd2 = new FormData(); fd2.append('bon', new Blob([pdf], { type: 'application/pdf' }), 'factuur.pdf');
+  const r2 = await (await fetch(base + '/api/uitgaven/herken', { method: 'POST', headers: { cookie }, body: fd2 })).json();
+  assert.equal(r2.dubbel, true); assert.equal(r2.voorstel.onderdeel, 'Nagelstyling');
+  // een bon die al bij een uitgave hoort kan niet nog eens gekoppeld worden
+  const u2 = (await api('POST', '/api/uitgaven', { ...r.voorstel, onderdeel: 'Algemeen', bon_bestand: r.bon_bestand })).body;
+  assert.equal(u2.bon_bestand, null);
 });

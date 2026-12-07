@@ -4,9 +4,11 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { openDatabase, leesInstellingen, transactie, STANDAARD_INSTELLINGEN } from './db.js';
+import { openDatabase, leesInstellingen, transactie, STANDAARD_INSTELLINGEN, KLEUREN } from './db.js';
+import { pdfRegels, herkenFactuur } from './herken.js';
+import { btwAangifte } from './btw.js';
 import {
-  ONDERDELEN, UITGAVE_ONDERDELEN, CATEGORIEEN, BETAALWIJZEN, actiefTarief, btwUitInclusief, isGeldigeDatum,
+  CATEGORIEEN, BETAALWIJZEN, actiefTarief, btwUitInclusief, isGeldigeDatum,
   prijsOp, metEinddata, volgendFactuurnummer, dashboard, vandaag, round2,
   AFRONDINGEN, prijsMetProcent, dagErvoor,
 } from './rules.js';
@@ -19,6 +21,10 @@ import { mailConfig, mailIngesteld, verstuurMail, mailFoutTekst, MAILPROVIDERS }
 
 /** Productnaam van de app; de handelsnamen van de klant komen uit Instellingen. */
 export const PRODUCT = 'B4B Praktijk';
+/** Modules die de beheerder per medewerker (en voor de hele praktijk) aan of uit kan zetten. */
+export const MODULES = [['dashboard', 'Dashboard'], ['agenda', 'Agenda'], ['behandelingen', 'Behandelingen'], ['klanten', 'Klanten'], ['facturen', 'Facturen'],
+  ['uitgaven', 'Uitgaven'], ['btw', 'Btw-aangifte'], ['assortiment', 'Assortiment'], ['instellingen', 'Instellingen']];
+const MODULE_IDS = MODULES.map((m) => m[0]);
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 
 class Fout extends Error {
@@ -28,8 +34,8 @@ const fout = (status, bericht) => { throw new Fout(status, bericht); };
 
 const DUMMY_HASH = hashWachtwoord(crypto.randomBytes(16).toString('hex'));
 
-export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir, env = process.env }) {
-  const db = openDatabase(dataDir);
+export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir, env = process.env, profiel = env.PROFIEL }) {
+  const db = openDatabase(dataDir, { profiel });
   // Eerste start (of overgang van de oude login met één wachtwoord): maak de gebruiker 'beheerder' aan
   // met ADMIN_PASSWORD. Daarna is ADMIN_PASSWORD niet meer nodig.
   if (db.prepare('SELECT COUNT(*) AS n FROM gebruikers').get().n === 0) {
@@ -94,19 +100,30 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
   });
   app.get('/api/health', (_req, res) => res.json({ ok: true }));
   // Handelsnamen voor inlogscherm, titel en app-icoon (openbaar: dit zijn de namen op de gevel)
+  const logoDir = path.join(dataDir, 'logos');
+  const onderdelen = () => db.prepare('SELECT * FROM onderdelen ORDER BY volgorde, id').all();
+  const ondNamen = () => onderdelen().map((o) => o.naam);
+  const isOnd = (n) => typeof n === 'string' && ondNamen().includes(n);
+  const uitgOnd = () => [...ondNamen(), 'Algemeen'];
+  const ondInfo = (naam) => onderdelen().find((o) => o.naam === naam) || { naam, handelsnaam: '', ondertitel: '' };
+  const handelsnaamVan = (naam) => ondInfo(naam).handelsnaam || naam;
+  const logoUrl = (f) => (f ? `/logo/${f}` : null);
   const merk = () => {
-    const i = leesInstellingen(db);
     const namen = [];
-    for (const o of ONDERDELEN) {
-      const naam = (i[`naam_${o.toLowerCase()}`] || '').trim();
-      if (naam && !namen.some((n) => n.naam === naam)) {
-        const logo = fs.existsSync(path.join(PUBLIC, `logo-${o.toLowerCase()}.png`)) ? `logo-${o.toLowerCase()}` : null;
-        namen.push({ naam, ondertitel: (i[`ondertitel_${o.toLowerCase()}`] || '').trim(), logo });
-      }
+    for (const o of onderdelen().filter((x) => x.actief)) {
+      const naam = o.handelsnaam.trim();
+      if (naam && !namen.some((n) => n.naam === naam)) namen.push({ naam, ondertitel: o.ondertitel.trim(), logo: logoUrl(o.logo), logo_wit: logoUrl(o.logo_wit) });
     }
     return namen.length ? namen : [{ naam: PRODUCT, ondertitel: '' }];
   };
-  app.get('/api/merk', (_req, res) => res.json({ namen: merk() }));
+  // Logo's staan bij de gegevens (DATA_DIR/logos); openbaar omdat het inlogscherm ze toont
+  app.get('/logo/:bestand', (req, res) => {
+    const f = req.params.bestand;
+    if (!/^[\w.-]+\.(png|jpe?g)$/i.test(f) || !fs.existsSync(path.join(logoDir, f))) return res.status(404).end();
+    res.set('Cache-Control', 'no-cache');
+    res.sendFile(path.join(logoDir, f));
+  });
+  app.get('/api/merk', (_req, res) => res.json({ namen: merk(), huiskleur: leesInstellingen(db).huiskleur || '#8c1d4f' }));
   app.get('/manifest.webmanifest', (_req, res) => {
     const n = merk().map((x) => x.naam);
     res.type('application/manifest+json').send(JSON.stringify({
@@ -114,14 +131,45 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
       background_color: '#ffffff', theme_color: '#6e1540', icons: [{ src: 'icon.svg', sizes: 'any', type: 'image/svg+xml' }],
     }));
   });
+  // ---------- Modules ----------
+  const modulesUit = () => String(leesInstellingen(db).modules_uit || '').split(',').filter((m) => MODULE_IDS.includes(m) && m !== 'instellingen');
+  const modulesVan = (g) => {
+    const aan = MODULE_IDS.filter((m) => !modulesUit().includes(m));
+    if (g.rol === 'beheerder' || g.modules == null) return aan;
+    let eigen = [];
+    try { eigen = JSON.parse(g.modules); } catch { /* leeg */ }
+    return aan.filter((m) => eigen.includes(m));
+  };
+  // Welke modules een verzoek mag doen (één van de lijst is genoeg); null = iedereen die is ingelogd
+  const moduleNodig = (method, p) => {
+    const lezen = method === 'GET';
+    if (/^\/dashboard/.test(p)) return ['dashboard'];
+    if (/^\/afspraken/.test(p)) return ['agenda'];
+    if (/^\/behandelingen/.test(p)) return lezen ? ['behandelingen', 'klanten'] : ['behandelingen'];
+    if (/^\/klanten/.test(p)) return lezen ? ['klanten', 'agenda', 'behandelingen', 'facturen'] : method === 'POST' ? ['klanten', 'agenda', 'behandelingen'] : ['klanten'];
+    if (/^\/diensten/.test(p)) return lezen ? ['assortiment', 'agenda', 'behandelingen'] : ['assortiment'];
+    if (/^\/facturen/.test(p)) return ['facturen'];
+    if (/^\/uitgaven/.test(p)) return ['uitgaven'];
+    if (/^\/btw/.test(p)) return ['btw'];
+    if (/^\/(instellingen|mail\/test)/.test(p)) return ['instellingen'];
+    if (/^\/onderdelen/.test(p)) return lezen ? null : ['instellingen'];
+    const ex = p.match(/^\/export\/(\w+)/);
+    if (ex) return [ex[1] === 'klanten' ? 'klanten' : ex[1]];
+    return null;
+  };
+  const magModule = (req, m) => req.modules.includes(m);
+
   app.use('/api', (req, res, next) => {
     const t = leesCookie(req);
-    const s = t && db.prepare(`SELECT s.verloopt, g.id, g.naam, g.gebruikersnaam, g.rol, g.moet_wijzigen FROM sessies s
+    const s = t && db.prepare(`SELECT s.verloopt, g.id, g.naam, g.gebruikersnaam, g.rol, g.moet_wijzigen, g.modules FROM sessies s
       JOIN gebruikers g ON g.id = s.gebruiker_id AND g.actief = 1 WHERE s.token = ?`).get(t);
     if (!s || s.verloopt < new Date().toISOString()) return res.status(401).json({ fout: 'Niet ingelogd' });
     req.gebruiker = s;
     // Met een initieel wachtwoord mag je alleen je eigen wachtwoord wijzigen
     if (s.moet_wijzigen && !['/me', '/wachtwoord', '/logout'].includes(req.path)) return res.status(403).json({ fout: 'Kies eerst een eigen wachtwoord' });
+    req.modules = modulesVan(s);
+    const nodig = moduleNodig(req.method, req.path);
+    if (nodig && !nodig.some((m) => req.modules.includes(m))) return res.status(403).json({ fout: 'Dit onderdeel van de app staat voor jou niet aan' });
     next();
   });
 
@@ -141,7 +189,9 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
 
   app.get('/api/me', h((req, res) => res.json({
     ok: true, mail: mailIngesteld(mailConfig(inst(), env)), mailproviders: MAILPROVIDERS,
-    adressen: String(env.APP_ADRESSEN || '').split(/[\s,]+/).filter((a) => /^https?:\/\/[\w.:\-\[\]]+$/.test(a)), onderdelen: ONDERDELEN, uitgaveOnderdelen: UITGAVE_ONDERDELEN,
+    adressen: String(env.APP_ADRESSEN || '').split(/[\s,]+/).filter((a) => /^https?:\/\/[\w.:\-\[\]]+$/.test(a)), onderdelen: ondNamen(), onderdelenActief: onderdelen().filter((o) => o.actief).map((o) => o.naam),
+    onderdeelInfo: onderdelen().map((o) => ({ naam: o.naam, kleur: o.kleur, actief: !!o.actief })), uitgaveOnderdelen: uitgOnd(),
+    huiskleur: inst().huiskleur || '#8c1d4f', modules: req.modules, alleModules: MODULES, modulesUit: modulesUit(),
     categorieen: CATEGORIEEN, betaalwijzen: BETAALWIJZEN, vandaag: vandaag(),
     gebruiker: req.gebruiker.naam.split(/\s+/)[0],
     ik: { id: req.gebruiker.id, naam: req.gebruiker.naam, gebruikersnaam: req.gebruiker.gebruikersnaam, rol: req.gebruiker.rol, moet_wijzigen: !!req.gebruiker.moet_wijzigen },
@@ -159,8 +209,9 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
     db.prepare('DELETE FROM sessies WHERE gebruiker_id = ? AND token <> ?').run(g.id, leesCookie(req));
     res.json({ ok: true });
   }));
-  const alleenBeheerder = (req, _res, next) => (req.gebruiker.rol === 'beheerder' ? next() : next(Object.assign(new Error('Alleen de beheerder kan gebruikers beheren'), { status: 403 })));
-  const gebruikerVelden = 'id, gebruikersnaam, naam, rol, moet_wijzigen, actief, aangemaakt';
+  const alleenBeheerder = (req, _res, next) => (req.gebruiker.rol === 'beheerder' ? next() : next(Object.assign(new Error('Alleen de beheerder kan dit'), { status: 403 })));
+  const gebruikerVelden = 'id, gebruikersnaam, naam, rol, moet_wijzigen, actief, aangemaakt, modules';
+  const modulesVeld = (v) => (v === null ? null : Array.isArray(v) ? JSON.stringify(MODULE_IDS.filter((m) => v.includes(m))) : fout(400, 'Ongeldige modules'));
   const actieveBeheerders = () => db.prepare("SELECT COUNT(*) AS n FROM gebruikers WHERE rol = 'beheerder' AND actief = 1").get().n;
   const gebruikersnaamVeld = (v) => { const n = tekst(v, 60).toLowerCase(); return /^[a-z0-9._@-]{2,60}$/.test(n) ? n : fout(400, 'Gebruikersnaam: minstens 2 tekens, alleen letters, cijfers, punt, streepje of @'); };
   const rolVeld = (v) => (['beheerder', 'gebruiker'].includes(v) ? v : fout(400, 'Onbekende rol'));
@@ -170,8 +221,8 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
     const naam = tekst(b.naam, 100) || fout(400, 'Naam is verplicht');
     const gn = gebruikersnaamVeld(b.gebruikersnaam);
     if (db.prepare('SELECT 1 FROM gebruikers WHERE gebruikersnaam = ?').get(gn)) fout(400, 'Deze gebruikersnaam bestaat al');
-    const r = db.prepare('INSERT INTO gebruikers (gebruikersnaam, naam, rol, wachtwoord, moet_wijzigen) VALUES (?, ?, ?, ?, 1)')
-      .run(gn, naam, rolVeld(b.rol || 'gebruiker'), hashWachtwoord(nieuwWachtwoord(b.wachtwoord)));
+    const r = db.prepare('INSERT INTO gebruikers (gebruikersnaam, naam, rol, wachtwoord, moet_wijzigen, modules) VALUES (?, ?, ?, ?, 1, ?)')
+      .run(gn, naam, rolVeld(b.rol || 'gebruiker'), hashWachtwoord(nieuwWachtwoord(b.wachtwoord)), b.modules === undefined ? null : modulesVeld(b.modules));
     res.status(201).json(db.prepare(`SELECT ${gebruikerVelden} FROM gebruikers WHERE id = ?`).get(r.lastInsertRowid));
   }));
   app.put('/api/gebruikers/:id', alleenBeheerder, h((req, res) => {
@@ -183,7 +234,8 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
     const rol = b.rol !== undefined ? rolVeld(b.rol) : g.rol;
     const actief = b.actief !== undefined ? (b.actief ? 1 : 0) : g.actief;
     if (g.rol === 'beheerder' && g.actief && (rol !== 'beheerder' || !actief) && actieveBeheerders() <= 1) fout(400, 'Er moet minstens één actieve beheerder blijven');
-    db.prepare('UPDATE gebruikers SET naam = ?, gebruikersnaam = ?, rol = ?, actief = ? WHERE id = ?').run(naam, gn, rol, actief, g.id);
+    const modules = b.modules !== undefined ? modulesVeld(b.modules) : g.modules;
+    db.prepare('UPDATE gebruikers SET naam = ?, gebruikersnaam = ?, rol = ?, actief = ?, modules = ? WHERE id = ?').run(naam, gn, rol, actief, modules, g.id);
     if (!actief) db.prepare('DELETE FROM sessies WHERE gebruiker_id = ?').run(g.id);
     res.json(db.prepare(`SELECT ${gebruikerVelden} FROM gebruikers WHERE id = ?`).get(g.id));
   }));
@@ -192,13 +244,13 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
   const excelUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024 } });
   app.post('/api/import/excel', alleenBeheerder, excelUpload.single('bestand'), h(async (req, res) => {
     if (!req.file) fout(400, 'Kies een Excel-bestand');
-    const data = await leesExcel(req.file.buffer, db.prepare('SELECT naam, duur FROM diensten').all());
+    const data = await leesExcel(req.file.buffer, db.prepare('SELECT naam, duur FROM diensten').all(), ondNamen());
     const jaren = data.behandelingen.map((b) => b.datum.slice(0, 4)).sort();
     const vanaf = `${jaren[0] || new Date().getFullYear()}-01-01`;
     const samenvatting = {
       klanten: data.klanten.length, behandelingen: data.behandelingen.length, uitgaven: data.uitgaven.length, diensten: data.diensten.length,
       omzet: round2(data.behandelingen.reduce((s, b) => s + b.prijs, 0)), kosten: round2(data.uitgaven.reduce((s, u) => s + u.bedrag, 0)),
-      instellingen: data.instellingen, waarschuwingen: data.waarschuwingen, prijzen_vanaf: vanaf,
+      instellingen: data.instellingen, handelsnamen: data.handelsnamen, waarschuwingen: data.waarschuwingen, prijzen_vanaf: vanaf,
       nu: {
         klanten: db.prepare('SELECT COUNT(*) n FROM klanten WHERE gearchiveerd = 0').get().n, behandelingen: db.prepare('SELECT COUNT(*) n FROM behandelingen').get().n,
         facturen: db.prepare('SELECT COUNT(*) n FROM facturen').get().n, uitgaven: db.prepare('SELECT COUNT(*) n FROM uitgaven').get().n,
@@ -234,6 +286,13 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
       if (k === 'smtp_port' && v && !(Number(v) > 0 && Number(v) < 65536)) fout(400, 'Ongeldige poort');
       if (['smtp_secure', 'smtp_bcc'].includes(k)) v = v === 'true' ? 'true' : 'false';
       if (k === 'btw_regeling' && !['KOR', 'BTW-plichtig'].includes(v)) fout(400, 'Onbekende btw-regeling');
+      if (k === 'btw_stelsel' && !['factuur', 'kas'].includes(v)) fout(400, 'Kies factuurstelsel of kasstelsel');
+      if (k === 'aangifte_periode' && !['maand', 'kwartaal', 'jaar'].includes(v)) fout(400, 'Kies maand, kwartaal of jaar');
+      if (k === 'huiskleur' && !/^#[0-9a-f]{6}$/i.test(v)) fout(400, 'Kies een kleur');
+      if (k === 'modules_uit') {
+        if (req.gebruiker.rol !== 'beheerder') continue;
+        v = v.split(',').filter((m) => MODULE_IDS.includes(m) && m !== 'instellingen').join(',');
+      }
       if (['btw_tarief', 'reserve_pct'].includes(k)) {
         const n = Number(v.replace(',', '.'));
         if (!(n >= 0 && n < 1)) fout(400, 'Percentage moet tussen 0 en 1 liggen');
@@ -243,6 +302,74 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
     }
     if (req.body?.smtp_wissen) db.prepare("UPDATE instellingen SET waarde = '' WHERE sleutel LIKE 'smtp_%' AND sleutel NOT IN ('smtp_secure','smtp_bcc')").run();
     res.json(instPubliek());
+  }));
+
+  // ---------- Onderdelen (Instellingen → Praktijk) ----------
+  const ondVelden = (b, oud = {}) => {
+    const naam = b.naam !== undefined ? tekst(b.naam, 60) : oud.naam;
+    if (!naam) fout(400, 'Geef het onderdeel een naam');
+    if (naam.toLowerCase() === 'algemeen' || naam.toLowerCase() === 'totaal') fout(400, `"${naam}" is gereserveerd; kies een andere naam`);
+    const kleur = b.kleur !== undefined ? (/^#[0-9a-f]{6}$/i.test(b.kleur) ? b.kleur : fout(400, 'Kies een kleur')) : oud.kleur;
+    return {
+      naam, kleur,
+      handelsnaam: b.handelsnaam !== undefined ? tekst(b.handelsnaam, 120) : oud.handelsnaam ?? '',
+      ondertitel: b.ondertitel !== undefined ? tekst(b.ondertitel, 200) : oud.ondertitel ?? '',
+      volgorde: b.volgorde !== undefined ? Number(b.volgorde) || 0 : oud.volgorde ?? 0,
+      actief: b.actief !== undefined ? (b.actief ? 1 : 0) : oud.actief ?? 1,
+    };
+  };
+  const ondGebruik = (naam) => ['behandelingen', 'facturen', 'diensten', 'uitgaven'].reduce((n, t) => n + db.prepare(`SELECT COUNT(*) AS n FROM ${t} WHERE onderdeel = ?`).get(naam).n, 0);
+  const ondUit = (o) => ({ ...o, actief: !!o.actief, logo: logoUrl(o.logo), logo_wit: logoUrl(o.logo_wit), gebruikt: ondGebruik(o.naam) });
+  app.get('/api/onderdelen', h((_req, res) => res.json(onderdelen().map(ondUit))));
+  app.post('/api/onderdelen', alleenBeheerder, h((req, res) => {
+    const b = req.body || {};
+    const o = ondVelden({ kleur: KLEUREN[onderdelen().length % KLEUREN.length], volgorde: onderdelen().length, ...b });
+    if (isOnd(o.naam) || db.prepare('SELECT 1 FROM onderdelen WHERE naam = ?').get(o.naam)) fout(400, 'Dit onderdeel bestaat al');
+    const r = db.prepare('INSERT INTO onderdelen (naam, handelsnaam, ondertitel, kleur, volgorde, actief) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(o.naam, o.handelsnaam, o.ondertitel, o.kleur, o.volgorde, o.actief);
+    res.status(201).json(ondUit(db.prepare('SELECT * FROM onderdelen WHERE id = ?').get(r.lastInsertRowid)));
+  }));
+  app.put('/api/onderdelen/:id', alleenBeheerder, h((req, res) => {
+    const oud = db.prepare('SELECT * FROM onderdelen WHERE id = ?').get(req.params.id) || fout(404, 'Onderdeel niet gevonden');
+    const o = ondVelden(req.body || {}, oud);
+    if (o.naam !== oud.naam && db.prepare('SELECT 1 FROM onderdelen WHERE naam = ? AND id <> ?').get(o.naam, oud.id)) fout(400, 'Dit onderdeel bestaat al');
+    if (!o.actief && oud.actief && onderdelen().filter((x) => x.actief).length <= 1) fout(400, 'Er moet minstens één actief onderdeel blijven');
+    transactie(db, () => {
+      db.prepare('UPDATE onderdelen SET naam = ?, handelsnaam = ?, ondertitel = ?, kleur = ?, volgorde = ?, actief = ? WHERE id = ?')
+        .run(o.naam, o.handelsnaam, o.ondertitel, o.kleur, o.volgorde, o.actief, oud.id);
+      // Hernoemen: wat al is vastgelegd gaat mee
+      if (o.naam !== oud.naam) for (const t of ['behandelingen', 'facturen', 'diensten', 'uitgaven']) db.prepare(`UPDATE ${t} SET onderdeel = ? WHERE onderdeel = ?`).run(o.naam, oud.naam);
+    });
+    res.json(ondUit(db.prepare('SELECT * FROM onderdelen WHERE id = ?').get(oud.id)));
+  }));
+  app.delete('/api/onderdelen/:id', alleenBeheerder, h((req, res) => {
+    const o = db.prepare('SELECT * FROM onderdelen WHERE id = ?').get(req.params.id) || fout(404, 'Onderdeel niet gevonden');
+    if (ondGebruik(o.naam)) fout(409, 'Dit onderdeel is al gebruikt en kan niet weg. Zet het uit als je het niet meer gebruikt.');
+    if (onderdelen().length <= 1) fout(400, 'Er moet minstens één onderdeel blijven');
+    db.prepare('DELETE FROM onderdelen WHERE id = ?').run(o.id);
+    for (const f of [o.logo, o.logo_wit]) if (f) fs.rm(path.join(logoDir, f), { force: true }, () => {});
+    res.json({ verwijderd: true });
+  }));
+  const logoUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 3 * 1024 * 1024 } });
+  app.post('/api/onderdelen/:id/logo', alleenBeheerder, logoUpload.single('logo'), h((req, res) => {
+    const o = db.prepare('SELECT * FROM onderdelen WHERE id = ?').get(req.params.id) || fout(404, 'Onderdeel niet gevonden');
+    const veld = req.query.wit === '1' ? 'logo_wit' : 'logo';
+    if (!req.file) fout(400, 'Kies een afbeelding');
+    const b = req.file.buffer;
+    const ext = b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) ? 'png' : b[0] === 0xff && b[1] === 0xd8 ? 'jpg' : fout(400, 'Het logo moet een PNG- of JPG-bestand zijn');
+    fs.mkdirSync(logoDir, { recursive: true });
+    const naam = `logo-${o.id}${veld === 'logo_wit' ? '-wit' : ''}-${crypto.randomBytes(4).toString('hex')}.${ext}`;
+    fs.writeFileSync(path.join(logoDir, naam), b);
+    if (o[veld]) fs.rm(path.join(logoDir, o[veld]), { force: true }, () => {});
+    db.prepare(`UPDATE onderdelen SET ${veld} = ? WHERE id = ?`).run(naam, o.id);
+    res.json(ondUit(db.prepare('SELECT * FROM onderdelen WHERE id = ?').get(o.id)));
+  }));
+  app.delete('/api/onderdelen/:id/logo', alleenBeheerder, h((req, res) => {
+    const o = db.prepare('SELECT * FROM onderdelen WHERE id = ?').get(req.params.id) || fout(404, 'Onderdeel niet gevonden');
+    const veld = req.query.wit === '1' ? 'logo_wit' : 'logo';
+    if (o[veld]) fs.rm(path.join(logoDir, o[veld]), { force: true }, () => {});
+    db.prepare(`UPDATE onderdelen SET ${veld} = NULL WHERE id = ?`).run(o.id);
+    res.json(ondUit(db.prepare('SELECT * FROM onderdelen WHERE id = ?').get(o.id)));
   }));
 
   // ---------- Klanten ----------
@@ -315,7 +442,7 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
   app.post('/api/diensten', h((req, res) => {
     const b = req.body || {};
     const naam = tekst(b.naam, 200) || fout(400, 'Naam is verplicht');
-    const ond = ONDERDELEN.includes(b.onderdeel) ? b.onderdeel : fout(400, 'Onbekend onderdeel');
+    const ond = isOnd(b.onderdeel) ? b.onderdeel : fout(400, 'Onbekend onderdeel');
     const duur = bedragVeld(b.duur ?? 0, 'Duur');
     const prijs = bedragVeld(b.prijs, 'Prijs');
     const van = b.van ? datumVeld(b.van, 'Ingangsdatum') : vandaag();
@@ -330,7 +457,7 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
     const d = db.prepare('SELECT * FROM diensten WHERE id = ?').get(req.params.id) || fout(404, 'Dienst niet gevonden');
     const b = req.body || {};
     const naam = b.naam !== undefined ? tekst(b.naam, 200) || fout(400, 'Naam is verplicht') : d.naam;
-    const ond = b.onderdeel !== undefined ? (ONDERDELEN.includes(b.onderdeel) ? b.onderdeel : fout(400, 'Onbekend onderdeel')) : d.onderdeel;
+    const ond = b.onderdeel !== undefined ? (isOnd(b.onderdeel) ? b.onderdeel : fout(400, 'Onbekend onderdeel')) : d.onderdeel;
     const duur = b.duur !== undefined ? bedragVeld(b.duur, 'Duur') : d.duur;
     const actief = b.actief !== undefined ? (b.actief ? 1 : 0) : d.actief;
     db.prepare('UPDATE diensten SET naam = ?, onderdeel = ?, duur = ?, actief = ? WHERE id = ?').run(naam, ond, duur, actief, d.id);
@@ -387,7 +514,7 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
     const w = [], p = [];
     if (req.query.van) { w.push('b.datum >= ?'); p.push(datumVeld(req.query.van, 'Van')); }
     if (req.query.tot) { w.push('b.datum <= ?'); p.push(datumVeld(req.query.tot, 'Tot')); }
-    if (ONDERDELEN.includes(req.query.onderdeel)) { w.push('b.onderdeel = ?'); p.push(req.query.onderdeel); }
+    if (isOnd(req.query.onderdeel)) { w.push('b.onderdeel = ?'); p.push(req.query.onderdeel); }
     if (req.query.klant) { w.push('b.klant_id = ?'); p.push(Number(req.query.klant)); }
     if (req.query.open === '1') w.push('b.factuur_id IS NULL');
     if (req.query.q) { w.push("(k.voornaam || ' ' || k.achternaam LIKE ? OR b.omschrijving LIKE ?)"); p.push(`%${req.query.q}%`, `%${req.query.q}%`); }
@@ -415,6 +542,7 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
   app.post('/api/behandelingen', h((req, res) => {
     const b = req.body || {};
     const datum = datumVeld(b.datum, 'Datum');
+    if (b.factureren && !magModule(req, 'facturen')) fout(403, 'Factureren staat voor jou niet aan');
     const ids = maakBehandelingen(datum, b.klant_id, b.regels);
     let facturen = [];
     if (b.factureren) facturen = maakFacturenVoor(ids, datum);
@@ -507,8 +635,8 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
   }));
   const afsMail = (a, soort) => {
     const i = inst();
-    const onderdelen = [...new Set(a.diensten.map((d) => d.onderdeel))];
-    const handelsnaam = onderdelen.map((o) => i[`naam_${o.toLowerCase()}`] || o).filter((x, n, l) => l.indexOf(x) === n).join(' / ');
+    const ondLijst = [...new Set(a.diensten.map((d) => d.onderdeel))];
+    const handelsnaam = ondLijst.map(handelsnaamVan).filter((x, n, l) => l.indexOf(x) === n).join(' / ');
     const adres = [i.adres, i.postcode_plaats].filter(Boolean).join(', ');
     const t = mailTekst(soort, { voornaam: a.voornaam, handelsnaam, datum: a.datum, begin: a.begin, eind: a.eind,
       diensten: a.diensten.map((d) => d.naam), adres, eigenaar: i.eigenaar, telefoon: i.telefoon });
@@ -549,6 +677,7 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
   app.post('/api/afspraken/:id/afronden', h((req, res) => {
     const a = afspraak(req.params.id);
     if (a.status !== 'gepland') fout(409, a.status === 'afgerond' ? 'Deze afspraak is al afgerond' : 'Deze afspraak is geannuleerd');
+    if (req.body?.factureren && !magModule(req, 'facturen')) fout(403, 'Factureren staat voor jou niet aan');
     const regels = Array.isArray(req.body?.regels) && req.body.regels.length ? req.body.regels : a.diensten.map((d) => ({ dienst_id: d.dienst_id }));
     const ids = maakBehandelingen(a.datum, a.klant_id, regels);
     db.prepare("UPDATE afspraken SET status = 'afgerond' WHERE id = ?").run(a.id);
@@ -576,6 +705,7 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
       });
     });
   }
+  const ondPdf = (naam) => { const o = ondInfo(naam); return { handelsnaam: o.handelsnaam || naam, ondertitel: o.ondertitel || '', logo: o.logo ? path.join(logoDir, o.logo) : null, kleur: o.kleur }; };
   const factuurSql = `SELECT f.*, k.voornaam || ' ' || k.achternaam AS klant_naam, k.email AS klant_email,
       (SELECT COALESCE(SUM(prijs),0) FROM behandelingen b WHERE b.factuur_id = f.id) AS totaal,
       (SELECT COALESCE(SUM(btw),0) FROM behandelingen b WHERE b.factuur_id = f.id) AS btw,
@@ -590,7 +720,7 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
   app.get('/api/facturen', h((req, res) => {
     const w = [], p = [];
     if (['concept', 'verzonden', 'betaald'].includes(req.query.status)) { w.push('f.status = ?'); p.push(req.query.status); }
-    if (ONDERDELEN.includes(req.query.onderdeel)) { w.push('f.onderdeel = ?'); p.push(req.query.onderdeel); }
+    if (isOnd(req.query.onderdeel)) { w.push('f.onderdeel = ?'); p.push(req.query.onderdeel); }
     if (req.query.klant) { w.push('f.klant_id = ?'); p.push(Number(req.query.klant)); }
     res.json(db.prepare(`${factuurSql} ${w.length ? 'WHERE ' + w.join(' AND ') : ''} ORDER BY f.datum DESC, f.id DESC`).all(...p));
   }));
@@ -628,7 +758,7 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
   }));
   app.get('/api/facturen/:id/pdf', h(async (req, res) => {
     const f = factuurVolledig(req.params.id);
-    const pdf = await factuurPdf(f, inst());
+    const pdf = await factuurPdf(f, inst(), ondPdf(f.onderdeel));
     res.set('Content-Type', 'application/pdf');
     res.set('Content-Disposition', `${req.query.download ? 'attachment' : 'inline'}; filename="Factuur-${f.nummer}.pdf"`);
     res.send(pdf);
@@ -640,8 +770,8 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
     const aan = tekst(req.body?.aan || f.klant.email, 200);
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(aan)) fout(400, 'Geen geldig e-mailadres');
     const i = inst();
-    const naam = i[`naam_${f.onderdeel.toLowerCase()}`] || f.onderdeel;
-    const pdf = await factuurPdf(f, i);
+    const naam = handelsnaamVan(f.onderdeel);
+    const pdf = await factuurPdf(f, i, ondPdf(f.onderdeel));
     try {
       await verstuurMail(cfg, {
         aan, onderwerp: `Factuur ${f.nummer} van ${naam}`,
@@ -665,41 +795,64 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
   }));
 
   // ---------- Uitgaven ----------
-  const uitgaveUit = (b) => {
+  const uitgaveUit = (b, tarief = actiefTarief(inst())) => {
     const bedrag = bedragVeld(b.bedrag, 'Bedrag');
-    const tarief = actiefTarief(inst());
+    const btw = b.btw !== undefined && b.btw !== null && b.btw !== '' ? bedragVeld(b.btw, 'Btw') : btwUitInclusief(bedrag, tarief);
+    if (btw > bedrag) fout(400, 'Het btw-bedrag kan niet hoger zijn dan het totaalbedrag');
     return {
       datum: datumVeld(b.datum, 'Datum'),
       leverancier: tekst(b.leverancier, 200),
-      onderdeel: UITGAVE_ONDERDELEN.includes(b.onderdeel) ? b.onderdeel : fout(400, 'Onbekend onderdeel'),
+      factuurnummer: tekst(b.factuurnummer, 60),
+      onderdeel: uitgOnd().includes(b.onderdeel) ? b.onderdeel : fout(400, 'Onbekend onderdeel'),
       categorie: CATEGORIEEN.includes(b.categorie) ? b.categorie : fout(400, 'Onbekende categorie'),
       omschrijving: tekst(b.omschrijving, 500),
-      bedrag, btw_tarief: tarief, btw: btwUitInclusief(bedrag, tarief),
+      bedrag, btw_tarief: tarief, btw,
       betaalwijze: BETAALWIJZEN.includes(b.betaalwijze) ? b.betaalwijze : null,
     };
   };
+  // Bon die al is geüpload bij "Inkoopfactuur uploaden": alleen een eigen, nog niet gekoppeld bestand
+  const losseBon = (b) => {
+    const f = String(b.bon_bestand || '');
+    if (!/^[0-9a-f-]{36}\.[a-z0-9]{1,5}$/.test(f) || !fs.existsSync(path.join(bonDir, f))) return null;
+    if (db.prepare('SELECT 1 FROM uitgaven WHERE bon_bestand = ?').get(f)) return null;
+    return { bon_bestand: f, bon_naam: tekst(b.bon_naam, 200) || f };
+  };
+  const dubbel = (u, id = 0) => !!(u.factuurnummer && db.prepare('SELECT 1 FROM uitgaven WHERE lower(leverancier) = lower(?) AND factuurnummer = ? AND id <> ?').get(u.leverancier, u.factuurnummer, id));
+  app.post('/api/uitgaven/herken', upload.single('bon'), h(async (req, res) => {
+    if (!req.file) fout(400, 'Kies een PDF of foto van de factuur (PDF of afbeelding, tot 10 MB)');
+    const bon = { bon_bestand: req.file.filename, bon_naam: tekst(req.file.originalname, 200) };
+    if (req.file.mimetype !== 'application/pdf') return res.json({ ...bon, tekst: false, voorstel: {} });
+    let regels = [];
+    try { regels = await pdfRegels(fs.readFileSync(path.join(bonDir, req.file.filename))); } catch { /* onleesbare PDF: dan handmatig */ }
+    if (!regels.length) return res.json({ ...bon, tekst: false, voorstel: {} });
+    const eerdere = db.prepare("SELECT leverancier, onderdeel, categorie FROM uitgaven WHERE leverancier <> '' ORDER BY datum DESC, id DESC LIMIT 500").all();
+    const voorstel = herkenFactuur(regels, eerdere);
+    if (voorstel.onderdeel && !uitgOnd().includes(voorstel.onderdeel)) delete voorstel.onderdeel;
+    res.json({ ...bon, tekst: true, voorstel, dubbel: dubbel({ leverancier: voorstel.leverancier || '', factuurnummer: voorstel.factuurnummer || '' }) });
+  }));
   app.get('/api/uitgaven', h((req, res) => {
     const w = [], p = [];
     if (req.query.van) { w.push('datum >= ?'); p.push(datumVeld(req.query.van, 'Van')); }
     if (req.query.tot) { w.push('datum <= ?'); p.push(datumVeld(req.query.tot, 'Tot')); }
-    if (UITGAVE_ONDERDELEN.includes(req.query.onderdeel)) { w.push('onderdeel = ?'); p.push(req.query.onderdeel); }
+    if (uitgOnd().includes(req.query.onderdeel)) { w.push('onderdeel = ?'); p.push(req.query.onderdeel); }
     if (CATEGORIEEN.includes(req.query.categorie)) { w.push('categorie = ?'); p.push(req.query.categorie); }
     res.json(db.prepare(`SELECT * FROM uitgaven ${w.length ? 'WHERE ' + w.join(' AND ') : ''} ORDER BY datum DESC, id DESC`).all(...p));
   }));
   app.post('/api/uitgaven', upload.single('bon'), h((req, res) => {
     const u = uitgaveUit(req.body || {});
-    if (req.file) { u.bon_bestand = req.file.filename; u.bon_naam = tekst(req.file.originalname, 200); }
+    if (req.file) { u.bon_bestand = req.file.filename; u.bon_naam = tekst(req.file.originalname, 200); } else Object.assign(u, losseBon(req.body || {}) || {});
+    const isDubbel = dubbel(u);
     const r = db.prepare(`INSERT INTO uitgaven (${Object.keys(u).join(',')}) VALUES (${Object.keys(u).map(() => '?').join(',')})`).run(...Object.values(u));
-    res.status(201).json(db.prepare('SELECT * FROM uitgaven WHERE id = ?').get(r.lastInsertRowid));
+    res.status(201).json({ ...db.prepare('SELECT * FROM uitgaven WHERE id = ?').get(r.lastInsertRowid), dubbel: isDubbel });
   }));
   app.put('/api/uitgaven/:id', upload.single('bon'), h((req, res) => {
     const oud = db.prepare('SELECT * FROM uitgaven WHERE id = ?').get(req.params.id) || fout(404, 'Uitgave niet gevonden');
-    const u = uitgaveUit(req.body || {});
     // btw-tarief van het moment van vastleggen blijven gebruiken
-    u.btw_tarief = oud.btw_tarief; u.btw = btwUitInclusief(u.bedrag, oud.btw_tarief);
+    const u = uitgaveUit(req.body || {}, oud.btw_tarief);
     if (req.file) { u.bon_bestand = req.file.filename; u.bon_naam = tekst(req.file.originalname, 200); }
     db.prepare(`UPDATE uitgaven SET ${Object.keys(u).map((c) => c + ' = ?').join(',')} WHERE id = ?`).run(...Object.values(u), oud.id);
-    res.json(db.prepare('SELECT * FROM uitgaven WHERE id = ?').get(oud.id));
+    if (req.file && oud.bon_bestand) fs.rm(path.join(bonDir, oud.bon_bestand), { force: true }, () => {});
+    res.json({ ...db.prepare('SELECT * FROM uitgaven WHERE id = ?').get(oud.id), dubbel: dubbel(u, oud.id) });
   }));
   app.delete('/api/uitgaven/:id', h((req, res) => {
     const u = db.prepare('SELECT * FROM uitgaven WHERE id = ?').get(req.params.id) || fout(404, 'Uitgave niet gevonden');
@@ -716,7 +869,7 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
   // ---------- Dashboard ----------
   app.get('/api/dashboard', h((req, res) => {
     const jaar = /^\d{4}$/.test(req.query.jaar || '') ? req.query.jaar : vandaag().slice(0, 4);
-    const filter = ONDERDELEN.includes(req.query.onderdeel) ? req.query.onderdeel : 'Totaal';
+    const filter = isOnd(req.query.onderdeel) ? req.query.onderdeel : 'Totaal';
     const B = db.prepare("SELECT datum, onderdeel, duur, prijs - btw AS prijs_excl FROM behandelingen WHERE substr(datum,1,4) = ?").all(jaar);
     const U = db.prepare("SELECT datum, onderdeel, bedrag - btw AS bedrag_excl FROM uitgaven WHERE substr(datum,1,4) = ?").all(jaar);
     const i = inst();
@@ -725,7 +878,27 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
     const nietGefactureerd = db.prepare('SELECT COUNT(*) AS n FROM behandelingen WHERE factuur_id IS NULL').get().n;
     const jaren = db.prepare("SELECT DISTINCT substr(datum,1,4) AS j FROM behandelingen UNION SELECT DISTINCT substr(datum,1,4) FROM uitgaven ORDER BY 1").all().map((r) => r.j);
     if (!jaren.includes(jaar)) jaren.push(jaar);
-    res.json({ jaar, filter, jaren, reserve_pct: Number(i.reserve_pct), open, nietGefactureerd, ...dashboard(B, U, Number(i.reserve_pct), filter) });
+    res.json({ jaar, filter, jaren, reserve_pct: Number(i.reserve_pct), open, nietGefactureerd, ...dashboard(B, U, Number(i.reserve_pct), filter, ondNamen()) });
+  }));
+
+  // ---------- Btw-aangifte ----------
+  app.get('/api/btw', h((req, res) => {
+    const van = datumVeld(req.query.van, 'Van'), tot = datumVeld(req.query.tot, 'Tot');
+    const i = inst();
+    const stelsel = ['factuur', 'kas'].includes(req.query.stelsel) ? req.query.stelsel : i.btw_stelsel || 'factuur';
+    const regels = `SELECT b.id, b.datum, b.omschrijving, b.onderdeel, b.prijs, b.btw, b.btw_tarief, b.factuur_id, f.nummer AS factuur_nummer, f.datum AS factuur_datum,
+        f.betaald_op, f.status, k.voornaam || ' ' || k.achternaam AS klant
+      FROM behandelingen b JOIN klanten k ON k.id = b.klant_id LEFT JOIN facturen f ON f.id = b.factuur_id`;
+    // Zonder factuur: direct afgerekend, telt op de behandeldatum
+    const los = db.prepare(`${regels} WHERE b.factuur_id IS NULL AND b.datum BETWEEN ? AND ?`).all(van, tot);
+    const opFactuur = stelsel === 'kas'
+      ? db.prepare(`${regels} WHERE f.status = 'betaald' AND f.betaald_op BETWEEN ? AND ?`).all(van, tot)
+      : db.prepare(`${regels} WHERE b.factuur_id IS NOT NULL AND f.datum BETWEEN ? AND ?`).all(van, tot);
+    const uitgaven = db.prepare('SELECT id, datum, leverancier, factuurnummer, omschrijving, bedrag, btw FROM uitgaven WHERE datum BETWEEN ? AND ? ORDER BY datum').all(van, tot);
+    const jaar = van.slice(0, 4);
+    const jaaromzet = db.prepare('SELECT COALESCE(SUM(prijs - btw), 0) AS n FROM behandelingen WHERE substr(datum,1,4) = ?').get(jaar).n;
+    res.json({ van, tot, stelsel, regeling: i.btw_regeling, kor: i.btw_regeling !== 'BTW-plichtig', jaar, jaaromzet: round2(jaaromzet),
+      ...btwAangifte([...opFactuur, ...los], uitgaven) });
   }));
 
   // ---------- Export (CSV, opent in Excel) ----------
@@ -742,13 +915,14 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
     return '﻿' + [kols.join(';'), ...rows.map((r) => kols.map((k) => cel(r[k])).join(';'))].join('\r\n');
   };
   const EXPORTS = {
+    // per soort: zie moduleNodig
     klanten: () => db.prepare("SELECT printf('K%03d', id) AS nummer, voornaam, achternaam, straat, huisnummer, postcode, plaats, email, telefoon, geboortedatum, opmerking FROM klanten WHERE gearchiveerd = 0").all(),
     behandelingen: () => db.prepare(`SELECT printf('B%04d', b.id) AS nummer, b.datum, k.voornaam || ' ' || k.achternaam AS klant, b.onderdeel, b.omschrijving, b.duur AS uren,
       b.prijs AS prijs_incl_btw, b.btw, round(b.prijs - b.btw, 2) AS omzet_excl_btw, f.nummer AS factuur FROM behandelingen b JOIN klanten k ON k.id = b.klant_id LEFT JOIN facturen f ON f.id = b.factuur_id ORDER BY b.datum`).all(),
     facturen: () => db.prepare(`SELECT f.nummer, f.datum, k.voornaam || ' ' || k.achternaam AS klant, f.onderdeel, f.status, f.betaald_op, f.betaalwijze,
       (SELECT SUM(prijs) FROM behandelingen b WHERE b.factuur_id = f.id) AS totaal_incl_btw, (SELECT SUM(btw) FROM behandelingen b WHERE b.factuur_id = f.id) AS btw
       FROM facturen f JOIN klanten k ON k.id = f.klant_id ORDER BY f.nummer`).all(),
-    uitgaven: () => db.prepare('SELECT datum, leverancier, onderdeel, categorie, omschrijving, bedrag AS bedrag_incl_btw, btw, round(bedrag - btw, 2) AS bedrag_excl_btw, betaalwijze FROM uitgaven ORDER BY datum').all(),
+    uitgaven: () => db.prepare('SELECT datum, leverancier, factuurnummer, onderdeel, categorie, omschrijving, bedrag AS bedrag_incl_btw, btw, round(bedrag - btw, 2) AS bedrag_excl_btw, betaalwijze FROM uitgaven ORDER BY datum').all(),
   };
   app.get('/api/export/:soort.csv', h((req, res) => {
     const f = EXPORTS[req.params.soort] || fout(404, 'Onbekende export');
