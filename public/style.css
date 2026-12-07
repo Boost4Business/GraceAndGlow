@@ -162,3 +162,4 @@ select{-webkit-appearance:none;appearance:none;padding-right:36px;background-rep
 input[type=date]{-webkit-appearance:none;appearance:none;display:flex;align-items:center}
 input[type=date]::-webkit-date-and-time-value{text-align:left}
 input[type=file]{min-height:44px;padding:8px 11px}
+.head .btn,.row-actions .btn{flex:none}

@@ -114,7 +114,7 @@ const VIEWS = {
     const t = d.totaal, mx = Math.max(1, ...d.maanden.map((m) => Math.max(m.omzet, m.kosten)));
     const uur = new Date().getHours(), groet = uur < 12 ? 'Goedemorgen' : uur < 18 ? 'Goedemiddag' : 'Goedenavond';
     return `<div class="head"><div><h1>${groet}${META.gebruiker ? ' ' + esc(META.gebruiker) : ''}</h1><p>Zo staat ${d.jaar} ervoor.${d.nietGefactureerd ? ` ${d.nietGefactureerd} behandeling(en) nog niet gefactureerd.` : ''}</p></div>
-      <div class="row-actions nowrap"><select id="fJaar" aria-label="Jaar">${opts(d.jaren, d.jaar)}</select><button class="btn" data-act="newBeh">+ Nieuwe behandeling</button></div></div>
+      <select id="fJaar" aria-label="Jaar" style="width:auto">${opts(d.jaren, d.jaar)}</select></div>
     <div class="kpis">
       <div class="kpi"><span>Omzet excl. btw</span><b>${eur0(t.omzet)}</b></div>
       <div class="kpi"><span>Uitgaven excl. btw</span><b>${eur0(t.kosten)}</b></div>
