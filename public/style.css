@@ -95,7 +95,7 @@ dialog::backdrop{background:#2a162088}
 .loading{padding:40px;text-align:center;color:var(--mute)}
 .pdf{width:100%;height:60vh;border:1px solid var(--line);border-radius:8px;background:#fff}
 .chk{display:flex;gap:8px;align-items:center;font-weight:500;color:var(--ink);font-size:14px}
-.chk input{width:20px;min-height:20px}
+.chk input{width:20px;min-height:20px;accent-color:var(--berry)}
 /* schermindeling v1.3 */
 .brand{font-size:17px;line-height:1.2;align-items:flex-start}
 .brand img{flex:none;margin-top:2px}
@@ -237,3 +237,6 @@ input[type=color]{height:44px;padding:4px;cursor:pointer}
 .keuze input{margin-top:3px;width:auto;min-height:0;height:auto;flex:none;padding:0}
 .stappen{padding-left:20px;margin:8px 0}.stappen li{margin:4px 0}
 @media(max-width:600px){.list.bank .oms{max-width:22ch}}
+.betvink{margin-top:14px;padding-top:12px;border-top:1px solid var(--line,#eddde3)}
+.betvink .form{margin-top:10px}
+.betvink .form[hidden]{display:none}

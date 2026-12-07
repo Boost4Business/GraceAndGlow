@@ -392,4 +392,63 @@ test('bank: afschrift inlezen, dubbel overslaan, voorstellen koppelen, boeken en
   const kand = (await api('GET', `/api/bank/${ontv.id}/kandidaten`)).body;
   assert.ok(kand.behandelingen.some((b) => b.id === los.id));
   assert.equal((await api('POST', `/api/bank/${ontv.id}/koppel`, { soort: 'behandelingen', ids: [los.id] })).body.status, 'gekoppeld');
+  const zoek = async () => (await api('GET', `/api/behandelingen?klant=${k.id}`)).body.find((b) => b.id === los.id);
+  assert.deepEqual([(await zoek()).betaald_op, (await zoek()).betaalwijze], ['2027-05-06', 'Bank'], 'bankkoppeling zet het betaald-vinkje');
+  await api('POST', `/api/bank/${ontv.id}/ontkoppel`);
+  assert.equal((await zoek()).betaald_op, null, 'ontkoppelen haalt het vinkje van de bank weer weg');
+});
+
+test('betaald-vinkje bij behandeling zonder factuur (Tikkie), filter en kasstelsel', async () => {
+  await api('PUT', '/api/instellingen', { btw_regeling: 'BTW-plichtig', btw_tarief: '0.21' });
+  const k = (await api('POST', '/api/klanten', { voornaam: 'Tik', achternaam: 'Kie' })).body;
+  const d = (await api('GET', '/api/diensten')).body.find((x) => x.actief);
+  const b1 = (await api('POST', '/api/behandelingen', { datum: '2028-03-30', klant_id: k.id, regels: [{ dienst_id: d.id, prijs: 121 }], betaald: { betaalwijze: 'Tikkie', betaald_op: '2028-04-01' } })).body.behandelingen[0];
+  assert.deepEqual([b1.betaald_op, b1.betaalwijze], ['2028-04-01', 'Tikkie']);
+  const b2 = (await api('POST', '/api/behandelingen', { datum: '2028-03-30', klant_id: k.id, regels: [{ dienst_id: d.id, prijs: 60.5 }] })).body.behandelingen[0];
+  assert.equal(b2.betaald_op, null);
+  const onb = (await api('GET', `/api/behandelingen?klant=${k.id}&betaald=0`)).body;
+  assert.deepEqual(onb.map((b) => b.id), [b2.id]);
+  // later aanvinken, standaard Tikkie op de behandeldatum; uitvinken kan ook
+  let r = (await api('PUT', `/api/behandelingen/${b2.id}`, { betaald: true })).body;
+  assert.deepEqual([r.betaald_op, r.betaalwijze], ['2028-03-30', 'Tikkie']);
+  r = (await api('PUT', `/api/behandelingen/${b2.id}`, { betaald: false })).body;
+  assert.equal(r.betaald_op, null);
+  // kasstelsel: b1 telt op de betaaldatum (Q2), b2 zonder vinkje op de behandeldatum (Q1)
+  const q1 = (await api('GET', '/api/btw?van=2028-01-01&tot=2028-03-31&stelsel=kas')).body;
+  assert.equal(q1.rubrieken.find((x) => x.code === '1a').exact.omzet, 50);
+  const q2 = (await api('GET', '/api/btw?van=2028-04-01&tot=2028-06-30&stelsel=kas')).body;
+  assert.equal(q2.rubrieken.find((x) => x.code === '1a').exact.omzet, 100);
+  const fq1 = (await api('GET', '/api/btw?van=2028-01-01&tot=2028-03-31&stelsel=factuur')).body;
+  assert.equal(fq1.rubrieken.find((x) => x.code === '1a').exact.omzet, 150, 'factuurstelsel: behandeldatum');
+  // op een factuur volgt de betaalstatus de factuur
+  const f = (await api('POST', '/api/facturen', { behandeling_ids: [b2.id], datum: '2028-03-30' })).body[0];
+  assert.ok(f.id);
+  assert.equal((await api('PUT', `/api/behandelingen/${b2.id}`, { betaald: true })).body.betaald_op, null);
+  await api('PUT', '/api/instellingen', { btw_regeling: 'KOR' });
+});
+
+test('betaal-QR-code: EPC-tekst, IBAN-controle, op de PDF en in de mail', async () => {
+  const { epcTekst, geldigIban, betaalgegevens } = await import('../src/betaalqr.js');
+  assert.equal(geldigIban('NL91 ABNA 0417 1643 00'), true);
+  assert.equal(geldigIban('NL91ABNA0417164301'), false);
+  assert.equal(epcTekst({ naam: 'A. Bijker', iban: 'NL91 ABNA 0417 1643 00', bedrag: 47.5, omschrijving: 'Factuur 2026-001' }),
+    'BCD\n002\n1\nSCT\n\nA. Bijker\nNL91ABNA0417164300\nEUR47.50\n\n\nFactuur 2026-001');
+  const f = { nummer: '2026-001', status: 'verzonden', regels: [{ prijs: 40 }, { prijs: 7.5 }] };
+  assert.equal(betaalgegevens(f, { iban: 'NL91ABNA0417164300', eigenaar: 'A. Bijker' }).bedrag, 47.5);
+  assert.equal(betaalgegevens(f, { iban: 'NL91ABNA0417164300', iban_naam: 'Praktijk Bijker', eigenaar: 'A' }).naam, 'Praktijk Bijker');
+  assert.equal(betaalgegevens({ ...f, status: 'betaald' }, { iban: 'NL91ABNA0417164300', eigenaar: 'A' }), null, 'niet op betaalde factuur');
+  assert.equal(betaalgegevens(f, { iban: 'NL00FOUT', eigenaar: 'A' }), null, 'niet zonder geldig IBAN');
+  assert.equal(betaalgegevens(f, { iban: 'NL91ABNA0417164300', eigenaar: 'A', betaal_qr: 'false' }), null, 'uit te zetten');
+  // PDF met QR is groter dan zonder
+  await api('PUT', '/api/instellingen', { iban: 'NL91 ABNA 0417 1643 00', eigenaar: 'A. Bijker', betaal_qr: 'true' });
+  const k = (await api('POST', '/api/klanten', { voornaam: 'Qr', achternaam: 'Code' })).body;
+  const d = (await api('GET', '/api/diensten')).body.find((x) => x.actief);
+  const fa = (await api('POST', '/api/behandelingen', { datum: '2026-12-07', klant_id: k.id, factureren: true, regels: [{ dienst_id: d.id, prijs: 47.5 }] })).body.facturen[0];
+  const met = (await api('GET', `/api/facturen/${fa.id}/pdf`)).body.byteLength;
+  await api('PUT', '/api/instellingen', { betaal_qr: 'false' });
+  const zonder = (await api('GET', `/api/facturen/${fa.id}/pdf`)).body.byteLength;
+  assert.ok(met > zonder + 500, `PDF met QR (${met}) groter dan zonder (${zonder})`);
+  assert.equal((await api('GET', `/api/facturen/${fa.id}/mailtekst`)).body.betaalqr, false);
+  await api('PUT', '/api/instellingen', { betaal_qr: 'true' });
+  assert.equal((await api('GET', `/api/facturen/${fa.id}/mailtekst`)).body.betaalqr, true);
 });

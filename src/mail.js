@@ -49,13 +49,14 @@ export function mailFoutTekst(e) {
   return 'Versturen mislukt: ' + m.slice(0, 200);
 }
 
-export async function verstuurMail(cfg, { aan, onderwerp, tekst, bijlagen = [] }) {
+export async function verstuurMail(cfg, { aan, onderwerp, tekst, html, bijlagen = [] }) {
   return transport(cfg).sendMail({
     from: cfg.naam ? { name: cfg.naam, address: cfg.from } : cfg.from,
     to: aan,
     bcc: cfg.bcc ? cfg.from : undefined,
     subject: onderwerp,
     text: tekst,
+    html,
     attachments: bijlagen,
   });
 }

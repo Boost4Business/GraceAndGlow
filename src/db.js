@@ -153,6 +153,8 @@ export const STANDAARD_INSTELLINGEN = {
   email: '',
   telefoon: '',
   iban: '',
+  iban_naam: '',
+  betaal_qr: 'true',
   kvk: '',
   btw_nummer: '',
   btw_regeling: 'KOR',
@@ -222,6 +224,8 @@ export function openDatabase(dataDir, { profiel } = {}) {
   }
   // Migratie v1.17: modules per gebruiker, factuurnummer bij uitgaven
   if (!db.prepare('PRAGMA table_info(gebruikers)').all().some((c) => c.name === 'modules')) db.exec('ALTER TABLE gebruikers ADD COLUMN modules TEXT');
+  const behKol = db.prepare('PRAGMA table_info(behandelingen)').all().map((c) => c.name);
+  if (!behKol.includes('betaald_op')) db.exec('ALTER TABLE behandelingen ADD COLUMN betaald_op TEXT; ALTER TABLE behandelingen ADD COLUMN betaalwijze TEXT');
   if (!db.prepare('PRAGMA table_info(uitgaven)').all().some((c) => c.name === 'factuurnummer')) db.exec("ALTER TABLE uitgaven ADD COLUMN factuurnummer TEXT NOT NULL DEFAULT ''");
 
   const P = !bestaand && PROFIELEN[profiel];

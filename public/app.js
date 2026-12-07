@@ -18,7 +18,7 @@ const merkNamen = () => MERK.map((m) => m.naam);
 const MAANDEN = ['jan', 'feb', 'mrt', 'apr', 'mei', 'jun', 'jul', 'aug', 'sep', 'okt', 'nov', 'dec'];
 
 let META = null;
-const filt = { onderdeel: 'Totaal', q: '', per: 'jaar', status: '', jaar: '' };
+const filt = { onderdeel: 'Totaal', q: '', per: 'jaar', status: '', jaar: '', bet: '' };
 
 // ---------- helpers ----------
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -34,7 +34,7 @@ const dec = (n) => String(n ?? '').replace('.', ',');
 const slug = (o) => String(o ?? '').toLowerCase().normalize('NFD').replace(/[^a-z0-9]+/g, '-');
 const tag = (o) => `<span class="tag t-${slug(o)}">${esc(o)}</span>`;
 const stTag = (s) => `<span class="tag st-${esc(s)}">${s === 'verzonden' ? 'openstaand' : esc(s)}</span>`;
-const behSt = (b) => (b.factuur_id ? stTag(b.factuur_status) : '<span class="tag st-open">open</span>');
+const behSt = (b) => (b.factuur_id ? stTag(b.factuur_status) : b.betaald_op ? `<span class="tag st-betaald" title="${esc(b.betaalwijze || '')} · ${dnl(b.betaald_op)}">betaald${b.betaalwijze === 'Tikkie' ? ' (Tikkie)' : ''}</span>` : '<span class="tag st-open">open</span>');
 const dot = (o) => `<i class="dot t-${slug(o)}" title="${esc(o)}"></i>`;
 // Huisstijlkleur en kleuren per onderdeel uit Instellingen
 function huisstijl(kleur, onderdelen = []) {
@@ -143,7 +143,7 @@ function behTable(list, { klant = true, actie = true } = {}) {
     ${klant ? `<td class="a nw">${esc(b.klant_naam)}</td>` : ''}
     <td class="${klant ? 'c' : 'a'}">${dot(b.onderdeel)}${esc(b.omschrijving)}<span class="m"> · ${dnl(b.datum)}</span></td>
     <td class="num xh">${nl(b.duur)}</td><td class="num b">${eur(b.prijs)}</td><td class="d">${behSt(b)}</td>
-    ${actie ? `<td class="e">${b.factuur_id || !mag('facturen') ? '' : `<button class="btn sm ghost" data-mkfac="${b.id}">Factureren</button>`}</td>` : ''}</tr>`).join('')}
+    ${actie ? `<td class="e">${b.factuur_id || b.betaald_op || !mag('facturen') ? '' : `<button class="btn sm ghost" data-mkfac="${b.id}">Factureren</button>`}</td>` : ''}</tr>`).join('')}
   </tbody></table></div>`;
 }
 let behCache = [];
@@ -205,10 +205,11 @@ const VIEWS = {
   },
 
   async behandelingen() {
-    const L = await api('GET', '/behandelingen?' + qs({ ...periode(), onderdeel: filt.onderdeel, q: filt.q }));
+    const L = await api('GET', '/behandelingen?' + qs({ ...periode(), onderdeel: filt.onderdeel, q: filt.q, betaald: filt.bet }));
     behCache = L;
-    return `<div class="head"><div><h1>Behandelingen</h1><p>${L.length} behandelingen · ${L.filter((b) => !b.factuur_id).length} nog niet gefactureerd</p></div><button class="btn" data-act="newBeh">+ Nieuwe behandeling</button></div>
-      <div class="filters"><input id="fQ" placeholder="Zoek klant of dienst" value="${esc(filt.q)}" aria-label="Zoeken">${ondSel()}${perSel()}</div>
+    const onb = L.filter((b) => !b.factuur_id && !b.betaald_op).length;
+    return `<div class="head"><div><h1>Behandelingen</h1><p>${L.length} behandelingen${filt.bet ? '' : ` · ${onb} zonder factuur en nog niet betaald`}</p></div><button class="btn" data-act="newBeh">+ Nieuwe behandeling</button></div>
+      <div class="filters"><input id="fQ" placeholder="Zoek klant of dienst" value="${esc(filt.q)}" aria-label="Zoeken">${ondSel()}${perSel()}<select id="fBet" aria-label="Betaald">${opts(['', '0'], filt.bet, { '': 'Alle behandelingen', 0: 'Onbetaald' })}</select></div>
       <div class="card">${behTable(L)}</div>`;
   },
 
@@ -331,7 +332,10 @@ const VIEWS = {
     if (instTab === 'praktijk') body = await praktijkKaart(s);
     else if (instTab === 'bedrijf') body = `<div class="card"><h2>Gegevens</h2><p class="note" style="margin-top:0">Deze gegevens staan op facturen en in mails. Handelsnamen en logo's stel je in per onderdeel${beh ? ', bij Praktijk' : ''}.</p><div class="form">
       ${f('eigenaar', 'Naam eigenaar')}${f('adres', 'Straat en huisnummer')}${f('postcode_plaats', 'Postcode en plaats')}${f('email', 'E-mail', 'type="email"')}
-      ${f('telefoon', 'Telefoon')}${f('iban', 'Bankrekening (IBAN)')}${f('kvk', 'KvK-nummer')}${f('btw_nummer', 'Btw-nummer')}</div>${opslaan}</div>`;
+      ${f('telefoon', 'Telefoon')}${f('iban', 'Bankrekening (IBAN)')}${f('kvk', 'KvK-nummer')}${f('btw_nummer', 'Btw-nummer')}
+      ${f('iban_naam', 'Ten name van (rekening)', `placeholder="${esc(s.eigenaar || '')}"`)}
+      <div class="full"><label class="chk"><input type="checkbox" data-inst="betaal_qr" ${s.betaal_qr !== 'false' ? 'checked' : ''}> Betaal-QR-code op openstaande facturen en in de factuurmail</label>
+      <p class="note" style="margin:4px 0 0">Klanten scannen de code met hun bank-app; bedrag, rekening en factuurnummer staan dan klaar. Vul bij 'Ten name van' de naam in zoals die bij de bank op de rekening staat (leeg = naam eigenaar).</p></div></div>${opslaan}</div>`;
     else if (instTab === 'belasting') body = `<div class="card narrow"><div class="form">
       <div class="full"><label for="s_btw_regeling">Btw-regeling</label><select id="s_btw_regeling" data-inst="btw_regeling">${opts(['KOR', 'BTW-plichtig'], s.btw_regeling)}</select></div>
       <div><label for="s_btw_tarief">Btw-tarief</label><select id="s_btw_tarief" data-inst="btw_tarief">${opts(['0.21', '0.09'], String(Number(s.btw_tarief)), { 0.21: '21%', 0.09: '9%' })}</select></div>
@@ -577,7 +581,8 @@ async function newBeh(klantId) {
   openDlg('Nieuwe behandeling', `<div class="form"><div><label for="nbDat">Datum</label><input type="date" id="nbDat" value="${vandaag()}"></div>
     <div><label for="nbKl">Klant</label><select id="nbKl"><option value="">Kies een klant…</option>${dKlanten.map((k) => `<option value="${k.id}" ${k.id == klantId ? 'selected' : ''}>${esc(k.voornaam + ' ' + k.achternaam)} (${k.nummer})</option>`).join('')}</select>
     <a href="#" data-act="quickKlant" style="color:var(--berry);font-size:14px">+ nieuwe klant</a></div></div>
-    <h3 style="margin:18px 0 8px;font-size:16px">Diensten</h3><div id="lines"></div><button class="btn sm ghost" data-act="addLine" style="margin-top:8px">+ Dienst toevoegen</button><p class="note" id="nbTot"></p>`,
+    <h3 style="margin:18px 0 8px;font-size:16px">Diensten</h3><div id="lines"></div><button class="btn sm ghost" data-act="addLine" style="margin-top:8px">+ Dienst toevoegen</button><p class="note" id="nbTot"></p>
+    ${betaaldVelden('nb', null)}`,
   mag('facturen') ? `<button class="btn ghost" data-close>Annuleren</button><button class="btn ghost" data-act="saveBeh">Opslaan</button><button class="btn" data-act="saveBehFac">Opslaan en factureren</button>`
     : `<button class="btn ghost" data-close>Annuleren</button><button class="btn" data-act="saveBeh">Opslaan</button>`);
   drawLines();
@@ -592,11 +597,20 @@ function drawLines() {
 async function saveBeh(factureren) {
   const klant_id = Number(v('nbKl'));
   if (!klant_id) return toast('Kies een klant');
-  const r = await api('POST', '/behandelingen', { datum: v('nbDat'), klant_id, regels: draft, factureren });
+  const betaald = !factureren && $('#nbBet')?.checked ? { betaalwijze: v('nbBw'), betaald_op: v('nbBd') } : null;
+  const r = await api('POST', '/behandelingen', { datum: v('nbDat'), klant_id, regels: draft, factureren, betaald });
   closeDlg();
   if (factureren && r.facturen.length) { await render(); return showFac(r.facturen[0].id); }
   toast(`${r.behandelingen.length} behandeling(en) opgeslagen`);
   render();
+}
+
+// Betaald-vinkje (behandeling zonder factuur), bijvoorbeeld betaald via Tikkie
+function betaaldVelden(p, b) {
+  const aan = Boolean(b?.betaald_op);
+  return `<div class="betvink"><label class="chk"><input type="checkbox" id="${p}Bet" data-betvink="${p}" ${aan ? 'checked' : ''}> Betaald</label>
+    <div class="form" id="${p}BetV" ${aan ? '' : 'hidden'}><div><label for="${p}Bw">Betaalwijze</label><select id="${p}Bw">${opts(['Tikkie', 'Pin', 'Contant', 'Bank'], b?.betaalwijze || 'Tikkie')}</select></div>
+    <div><label for="${p}Bd">Betaald op</label><input type="date" id="${p}Bd" value="${b?.betaald_op || vandaag()}"></div></div></div>`;
 }
 
 // Behandeling bekijken of wijzigen
@@ -614,8 +628,9 @@ function showBeh(id) {
     <div><label for="ebD">Datum</label><input id="ebD" type="date" value="${b.datum}"></div>
     <div><label for="ebU">Uren</label><input id="ebU" value="${dec(b.duur)}" inputmode="decimal"></div>
     <div><label for="ebP">Prijs incl. btw</label><input id="ebP" value="${Number(b.prijs).toFixed(2).replace('.', ',')}" inputmode="decimal"></div></div>
+    ${b.factuur_id ? '<p class="note">De betaalstatus volgt de factuur.</p>' : betaaldVelden('eb', b)}
     <p class="note">Het btw-tarief blijft zoals het was bij het vastleggen.</p>`,
-  `<button class="btn ghost danger" data-delbeh="${id}">Verwijderen</button>${b.factuur_id || !mag('facturen') ? '' : `<button class="btn ghost" data-mkfac="${b.id}">Factureren</button>`}<button class="btn" data-savebeh="${id}">Opslaan</button>`);
+  `<button class="btn ghost danger" data-delbeh="${id}">Verwijderen</button>${b.factuur_id || b.betaald_op || !mag('facturen') ? '' : `<button class="btn ghost" data-mkfac="${b.id}">Factureren</button>`}<button class="btn" data-savebeh="${id}">Opslaan</button>`);
 }
 
 // ---------- agenda ----------
@@ -753,9 +768,10 @@ async function showFac(id) {
     ${f.status === 'verzonden' && META.mail ? `<button class="btn" data-mail="${f.id}">Opnieuw mailen</button>` : ''}`);
 }
 async function mailFac(id) {
-  const f = await api('GET', '/facturen/' + id);
+  const [f, m] = await Promise.all([api('GET', '/facturen/' + id), api('GET', `/facturen/${id}/mailtekst`)]);
   openDlg(`Factuur ${esc(f.nummer)} mailen`, `<div class="form"><div class="full"><label for="mAan">Aan</label><input id="mAan" type="email" value="${esc(f.klant_email || '')}"></div>
-    <div class="full"><label for="mTekst">Bericht</label><textarea id="mTekst" rows="6">Beste ${esc(f.klant.voornaam)},\n\nBijgaand de factuur ${esc(f.nummer)} voor je behandeling.\n\nHartelijke groet,</textarea></div></div>`,
+    <div class="full"><label for="mTekst">Bericht</label><textarea id="mTekst" rows="7">${esc(m.tekst)}</textarea></div></div>
+    <p class="note">${m.betaalqr ? 'Onder je bericht komen automatisch de betaalgegevens en de betaal-QR-code. De factuur gaat als PDF mee.' : 'De factuur gaat als PDF mee.'}</p>`,
   `<button class="btn ghost" data-close>Annuleren</button><button class="btn" data-sendmail="${f.id}">Versturen</button>`);
 }
 
@@ -992,7 +1008,8 @@ document.addEventListener('click', run(async (e) => {
   if (d.gebr) return gebrForm(+d.gebr);
   if ('savegebr' in d) return saveGebr(d.savegebr ? +d.savegebr : null);
   if (d.itab) { instTab = d.itab; if (location.hash !== '#instellingen') { location.hash = 'instellingen'; return; } return render(); }
-  if (d.savebeh) { await api('PUT', '/behandelingen/' + d.savebeh, { omschrijving: v('ebO'), datum: v('ebD'), duur: num(v('ebU')), prijs: num(v('ebP')) }); closeDlg(); toast('Behandeling opgeslagen'); return render(); }
+  if (d.savebeh) { await api('PUT', '/behandelingen/' + d.savebeh, { omschrijving: v('ebO'), datum: v('ebD'), duur: num(v('ebU')), prijs: num(v('ebP')),
+    ...($('#ebBet') ? { betaald: $('#ebBet').checked, betaalwijze: v('ebBw'), betaald_op: v('ebBd') } : {}) }); closeDlg(); toast('Behandeling opgeslagen'); return render(); }
   if (d.delbeh) { if (t.dataset.zeker !== '1') { t.dataset.zeker = '1'; t.textContent = 'Zeker weten?'; return; } await api('DELETE', '/behandelingen/' + d.delbeh); closeDlg(); toast('Behandeling verwijderd'); return render(); }
   if (d.editklant) return klantForm(+d.editklant);
   if ('saveklant' in d) return saveKlant(d.saveklant ? +d.saveklant : null, d.terug);
@@ -1053,7 +1070,7 @@ document.addEventListener('click', run(async (e) => {
     }
     case 'saveInst': {
       const body = {};
-      document.querySelectorAll('[data-inst]').forEach((el) => { body[el.dataset.inst] = el.value; });
+      document.querySelectorAll('[data-inst]').forEach((el) => { body[el.dataset.inst] = el.type === 'checkbox' ? String(el.checked) : el.value; });
       await api('PUT', '/instellingen', body); await herlaadMerk(); toast('Instellingen opgeslagen'); return render();
     }
     case 'saveMail': return saveMail();
@@ -1076,6 +1093,8 @@ document.addEventListener('change', run(async (e) => {
   if (t.id === 'fOnd') { filt.onderdeel = t.value; return render(); }
   if (t.id === 'fPer') { filt.per = t.value; return render(); }
   if (t.id === 'fSt') { filt.status = t.value; return render(); }
+  if (t.id === 'fBet') { filt.bet = t.value; return render(); }
+  if (t.dataset.betvink) { $('#' + t.dataset.betvink + 'BetV').hidden = !t.checked; return; }
   if (t.id === 'm_provider') {
     const p = META.mailproviders[t.value];
     if (p) { if (p.host) $('#m_host').value = p.host; $('#m_port').value = p.port; $('#m_secure').checked = p.secure; $('#m_tip').textContent = p.tip; }

@@ -11,8 +11,9 @@ const dnl = (s) => {
 const STANDAARD_KLEUR = '#8c1d4f';
 const MUTE = '#76606b';
 
-/** Maakt de factuur als PDF-buffer. f = factuur met klant en regels; ond = {handelsnaam, ondertitel, logo (pad), kleur} van het onderdeel. */
-export function factuurPdf(f, inst, ond = {}) {
+/** Maakt de factuur als PDF-buffer. f = factuur met klant en regels; ond = {handelsnaam, ondertitel, logo (pad), kleur} van het onderdeel;
+ *  betaal = {matrix, naam, iban, bedrag, omschrijving} voor de betaal-QR-code (of null). */
+export function factuurPdf(f, inst, ond = {}, betaal = null) {
   return new Promise((resolve, reject) => {
     const doc = new PDFDocument({ size: 'A4', margin: 50, info: { Title: `Factuur ${f.nummer}` } });
     const chunks = [];
@@ -25,8 +26,8 @@ export function factuurPdf(f, inst, ond = {}) {
     const BERRY = /^#[0-9a-f]{6}$/i.test(ond.kleur || '') ? ond.kleur : STANDAARD_KLEUR;
     const L = 50, W = 495;
 
-    const logo = ond.logo && fs.existsSync(ond.logo) ? ond.logo : null;
-    if (logo) doc.image(logo, L + W - 90, 36, { fit: [90, 90] });
+    let logo = ond.logo && fs.existsSync(ond.logo) ? ond.logo : null;
+    if (logo) { try { doc.image(logo, L + W - 90, 36, { fit: [90, 90] }); } catch { logo = null; } } // kapot logo: factuur zonder logo
     doc.fillColor(BERRY).font('Helvetica-Bold').fontSize(22).text(handelsnaam, L, 50, { width: logo ? W - 110 : W });
     if (ondertitel) doc.fillColor(MUTE).font('Helvetica').fontSize(10).text(ondertitel);
     doc.fillColor('#2a1620').font('Helvetica-Bold').fontSize(16).text('FACTUUR', L, 120);
@@ -85,6 +86,22 @@ export function factuurPdf(f, inst, ond = {}) {
     if (f.status === 'betaald') doc.text(`Voldaan op ${dnl(f.betaald_op)}${f.betaalwijze ? ' (' + f.betaalwijze.toLowerCase() + ')' : ''}.`, L, y);
     else doc.text(`Graag binnen ${termijn} dagen overmaken onder vermelding van factuurnummer ${f.nummer}.`, L, y);
     doc.text(f.regels.some((r) => r.btw_tarief > 0) ? 'Btw volgens het algemene tarief.' : 'Factuur vrijgesteld van btw wegens toepassing KOR.', L);
+
+    if (betaal?.matrix) {
+      let qy = doc.y + 18;
+      if (qy + 112 > 750) { doc.addPage(); qy = 60; }
+      const Q = 104;
+      doc.roundedRect(L, qy, W, Q + 16, 6).strokeColor('#eddde3').stroke();
+      const m = betaal.matrix, cel = (Q - 8) / m.grootte;
+      doc.save().fillColor('#000000');
+      for (let yy = 0; yy < m.grootte; yy++) for (let xx = 0; xx < m.grootte; xx++) if (m.donker(xx, yy)) doc.rect(L + 12 + xx * cel, qy + 12 + yy * cel, cel + 0.02, cel + 0.02);
+      doc.fill().restore();
+      const tx = L + Q + 24;
+      doc.fillColor(BERRY).font('Helvetica-Bold').fontSize(11).text('Betalen met je bank-app', tx, qy + 14);
+      doc.fillColor('#2a1620').font('Helvetica').fontSize(9.5)
+        .text('Scan de QR-code met de app van je bank. Bedrag, rekening en omschrijving staan dan al klaar.', tx, qy + 32, { width: W - Q - 36 });
+      doc.fillColor(MUTE).fontSize(9).text(`${eur(betaal.bedrag)}  ·  ${betaal.iban.replace(/(.{4})/g, '$1 ').trim()}  ·  t.n.v. ${betaal.naam}  ·  ${betaal.omschrijving}`, tx, qy + 72, { width: W - Q - 36 });
+    }
 
     const voet = [
       inst.iban && `Bankrekening: ${inst.iban}`,
