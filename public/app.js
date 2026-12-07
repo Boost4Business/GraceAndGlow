@@ -157,7 +157,7 @@ const VIEWS = {
     const t = d.totaal, mx = Math.max(1, ...d.maanden.map((m) => Math.max(m.omzet, m.kosten)));
     const uur = new Date().getHours(), groet = uur < 12 ? 'Goedemorgen' : uur < 18 ? 'Goedemiddag' : 'Goedenavond';
     const nieuw = META.ik?.rol === 'beheerder' && MERK.length === 1 && MERK[0].naam === PRODUCT;
-    return `${nieuw ? `<div class="card welkom"><h2>Welkom bij ${PRODUCT}</h2><p>Stel eerst je praktijk in: de onderdelen met hun handelsnaam, logo en kleur, en daarna je bedrijfsgegevens en diensten.</p><div class="row-actions"><a class="btn" href="#instellingen" data-itab="praktijk">Praktijk instellen</a></div></div>` : ''}<div class="head"><div><h1>${groet}${META.gebruiker ? ' ' + esc(META.gebruiker) : ''}</h1><p>Zo staat ${d.jaar} ervoor.${d.nietGefactureerd ? ` ${d.nietGefactureerd} behandeling(en) nog niet gefactureerd.` : ''}</p></div>
+    return `${nieuw ? `<div class="card welkom"><h2>Welkom bij ${PRODUCT}</h2><p>Stel eerst je praktijk in: de onderdelen met hun handelsnaam, logo en kleur, en daarna je bedrijfsgegevens en diensten.</p><div class="row-actions"><a class="btn" href="#instellingen" data-itab="praktijk">Praktijk instellen</a></div></div>` : ''}<div class="head"><div><h1>${groet}${META.gebruiker ? ' ' + esc(META.gebruiker) : ''}</h1><p>Zo staat ${d.jaar} ervoor.</p></div>
       <select id="fJaar" aria-label="Jaar" style="width:auto">${opts(d.jaren, d.jaar)}</select></div>
     <div class="kpis">
       <div class="kpi"><span>Omzet excl. btw</span><b>${eur0(t.omzet)}</b></div>
