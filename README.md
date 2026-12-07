@@ -73,6 +73,8 @@ De app kan ook draaien op een webhostingpakket bij mijn.host (DirectAdmin met *S
 
 **Gegevens overzetten van de computer:** maak op de computer een back-up (`backup-mac.command`), stop de app in *Setup Node.js App*, maak `gg-data` leeg, upload het `.tgz`-bestand naar `gg-data`, pak het uit en start de app weer. Gebruik daarna alleen nog de online versie, anders raken de gegevens verdeeld over twee plekken.
 
+**Automatisch bijwerken:** zet in GitHub bij *Settings → Secrets and variables → Actions* een geheim `DEPLOY_WEBHOOK_URL` met de *Webhook URL* uit DirectAdmin (*Git* → repository → *Webhook URL*). Na elke wijziging op `main` en geslaagde tests roept GitHub die aan; DirectAdmin haalt de code op en zet hem in de app-map. `app.cjs` ziet binnen een minuut dat de bestanden zijn vernieuwd, voert zo nodig `npm install` uit en herstart de app. Uitzetten kan met de omgevingsvariabele `ZELF_BIJWERKEN=false`.
+
 **Bijwerken:** upload de nieuwe `app-online.zip` naar `gg-app`, pak uit (overschrijven), en klik *Run NPM Install* en *Restart*. Aan `gg-data` kom je niet.
 
 ## Automatische back-up

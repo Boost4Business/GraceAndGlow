@@ -3,3 +3,5 @@ data/
 .env
 *.log
 backups/
+.b4b-lock-hash
+.b4b-update.lock
