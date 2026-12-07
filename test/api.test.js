@@ -118,3 +118,18 @@ test('mailinstellingen: wachtwoord nooit terug, nette fout bij onbereikbare serv
   assert.match(r.body.fout, /Geen verbinding met de mailserver/);
   assert.equal((await api('PUT', '/api/instellingen', { smtp_port: 'abc' })).status, 400);
 });
+
+test('prijzen aanpassen met percentage: voorbeeld slaat niets op, daarna wel', async () => {
+  const voor = (await api('GET', '/api/diensten')).body;
+  const v = (await api('POST', '/api/diensten/prijzen-procent', { pct: 5, afronding: 0.5, van: '2028-01-01', onderdeel: 'Nagelstyling', voorbeeld: true })).body;
+  assert.ok(v.diensten.length > 0);
+  for (const r of v.diensten) assert.equal(Math.round(r.nieuw * 2), r.nieuw * 2);
+  assert.deepEqual((await api('GET', '/api/diensten')).body, voor);
+  const r = await api('POST', '/api/diensten/prijzen-procent', { pct: 5, afronding: 0.5, van: '2028-01-01', onderdeel: 'Nagelstyling' });
+  assert.equal(r.status, 200);
+  const na = (await api('GET', '/api/diensten')).body;
+  const d = na.find((x) => x.id === v.diensten[0].id);
+  assert.equal(d.prijzen.at(-1).van, '2028-01-01');
+  assert.equal(d.prijzen.at(-1).prijs, v.diensten[0].nieuw);
+  assert.equal((await api('POST', '/api/diensten/prijzen-procent', { pct: 5, afronding: 0.3, van: '2028-01-01' })).status, 400);
+});

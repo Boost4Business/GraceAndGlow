@@ -127,3 +127,16 @@ export function dashboard(behandelingen, uitgaven, reservePct, onderdeelFilter =
 
   return { totaal, perOnderdeel, maanden };
 }
+
+/** Afrondingsstappen voor een prijswijziging met percentage (in euro's). */
+export const AFRONDINGEN = [0.01, 0.1, 0.5, 1];
+
+/**
+ * Nieuwe prijs na een procentuele wijziging, altijd naar boven afgerond op `stap` euro (0,01 / 0,10 / 0,50 / 1).
+ * Rekent in centen om afrondingsfouten te voorkomen. Nooit lager dan 0.
+ */
+export function prijsMetProcent(prijs, pct, stap = 0.01) {
+  const s = Math.round(stap * 100);
+  const c = Math.round(prijs * 100 * (1 + pct / 100) * 1e6) / 1e6;
+  return Math.max(0, (Math.ceil(c / s - 1e-9) * s) / 100);
+}

@@ -178,7 +178,7 @@ const VIEWS = {
 
   async assortiment() {
     dienstCache = await api('GET', '/diensten');
-    return `<div class="head"><div><h1>Assortiment</h1><p>Klik op een dienst om naam of duur te wijzigen. Een nieuwe behandeling krijgt de prijs die op de behandeldatum geldt.</p></div><button class="btn" data-act="newDienst">+ Nieuwe dienst</button></div>
+    return `<div class="head"><div><h1>Assortiment</h1><p>Klik op een dienst om naam of duur te wijzigen. Een nieuwe behandeling krijgt de prijs die op de behandeldatum geldt.</p></div><div class="row-actions nowrap"><button class="btn ghost" data-act="procent">Prijzen aanpassen met %</button><button class="btn" data-act="newDienst">+ Nieuwe dienst</button></div></div>
       ${META.onderdelen.map((o) => {
         const L = dienstCache.filter((d) => d.onderdeel === o);
         return `<div class="card" style="margin-bottom:14px"><h2>${tag(o)}</h2>${L.length ? `<div class="scroll"><table class="list"><thead><tr><th>Dienst</th><th class="num">Duur</th><th class="num">Prijs nu</th><th>Gepland</th><th>Actief</th><th></th></tr></thead><tbody>
@@ -407,6 +407,30 @@ async function saveUit(id) {
 }
 
 // Diensten en prijzen
+const AFR = [['0.01', 'Niet afronden'], ['0.1', 'Naar boven op € 0,10'], ['0.5', 'Naar boven op € 0,50'], ['1', 'Naar boven op hele euro\'s']];
+const afrSel = (id) => `<select id="${id}">${AFR.map(([k, l]) => `<option value="${k}" ${k === '0.5' ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
+const metProcent = (prijs, pct, stap) => { const st = Math.round(stap * 100); const c = Math.round(prijs * 100 * (1 + pct / 100) * 1e6) / 1e6; return Math.max(0, (Math.ceil(c / st - 1e-9) * st) / 100); };
+function procentDlg() {
+  openDlg('Prijzen aanpassen met %', `<div class="form">
+    <div><label for="pcP">Percentage</label><input id="pcP" inputmode="decimal" value="5" placeholder="bijv. 5 of -3"></div>
+    <div><label for="pcA">Afronden</label>${afrSel('pcA')}</div>
+    <div><label for="pcV">Ingangsdatum</label><input id="pcV" type="date" value="${iso(new Date(new Date().getFullYear() + 1, 0, 1))}"></div>
+    <div><label for="pcO">Diensten</label><select id="pcO">${opts(['Totaal', ...META.onderdelen], 'Totaal', { Totaal: 'Alle actieve diensten' })}</select></div></div>
+    <div id="pcLijst" style="margin-top:14px"></div>
+    <p class="note">De basis is de prijs die op de dag vóór de ingangsdatum geldt. Bestaande behandelingen en facturen veranderen niet.</p>`,
+  `<button class="btn ghost" data-close>Annuleren</button><button class="btn" data-act="procentOpslaan">Prijzen opslaan</button>`);
+  procentVoorbeeld();
+}
+const procentBody = () => ({ pct: num(v('pcP')), afronding: Number(v('pcA')), van: v('pcV'), onderdeel: v('pcO') });
+async function procentVoorbeeld() {
+  const el = $('#pcLijst'); if (!el) return;
+  try {
+    const r = await api('POST', '/diensten/prijzen-procent', { ...procentBody(), voorbeeld: true });
+    el.innerHTML = r.diensten.length ? `<div class="scroll" style="max-height:40vh"><table class="list"><thead><tr><th>Dienst</th><th class="num">Nu</th><th class="num">Nieuw</th></tr></thead><tbody>
+      ${r.diensten.map((d) => `<tr><td class="a">${dot(d.onderdeel)}${esc(d.naam)}</td><td class="num c">${eur(d.oud)}</td><td class="num b">${eur(d.nieuw)}</td></tr>`).join('')}</tbody></table></div>`
+      : '<div class="empty">Geen actieve diensten met een prijs.</div>';
+  } catch (e) { el.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+}
 function dienstForm(id) {
   const d = id ? dienstCache.find((x) => x.id === id) : null;
   openDlg(d ? 'Dienst wijzigen' : 'Nieuwe dienst', `<div class="form"><div class="full"><label for="dN">Naam</label><input id="dN" value="${esc(d?.naam ?? '')}"></div>
@@ -429,7 +453,8 @@ function showPrijs(id) {
     ${d.prijzen.map((p) => `<tr><td data-l="Ingangsdatum" style="white-space:nowrap">${dnl(p.van)}</td><td data-l="Einddatum" style="white-space:nowrap">${p.tot ? dnl(p.tot) : 't/m heden'}</td><td class="num" data-l="Prijs">${eur(p.prijs)}</td>
     <td data-l="Status"><span class="tag" style="color:${kleur[p.status]}">${p.status}</span></td><td data-l="">${p.status === 'gepland' ? `<button class="btn sm ghost" data-delprijs="${id}|${p.van}">Verwijderen</button>` : ''}</td></tr>`).join('')}</tbody></table></div>
     <h3 style="margin:20px 0 10px;font-size:16px">Nieuwe prijs</h3><div class="form"><div><label for="npP">Prijs incl. btw</label><input id="npP" inputmode="decimal" value="${Number(d.huidige_prijs ?? 0).toFixed(2).replace('.', ',')}"></div>
-    <div><label for="npV">Ingangsdatum</label><input id="npV" type="date" value="${iso(new Date(new Date().getFullYear() + 1, 0, 1))}"></div></div><p class="note" id="npHint"></p>`,
+    <div><label for="npV">Ingangsdatum</label><input id="npV" type="date" value="${iso(new Date(new Date().getFullYear() + 1, 0, 1))}"></div>
+    <div><label for="npPct">Of wijzig met %</label><input id="npPct" inputmode="decimal" placeholder="bijv. 5 of -3" data-basis="${d.huidige_prijs ?? 0}"></div><div><label for="npA">Afronden</label>${afrSel('npA')}</div></div><p class="note" id="npHint"></p>`,
   `<button class="btn ghost" data-close>Sluiten</button><button class="btn" data-addprijs="${id}">Prijs opslaan</button>`);
   prijsHint(id);
 }
@@ -510,6 +535,13 @@ document.addEventListener('click', run(async (e) => {
     case 'newKlant': return klantForm(null);
     case 'newUit': return uitForm(null);
     case 'newDienst': return dienstForm(null);
+    case 'procent': return procentDlg();
+    case 'procentOpslaan': {
+      const b = procentBody();
+      if (!b.pct) return toast('Vul een percentage in');
+      const r = await api('POST', '/diensten/prijzen-procent', b);
+      closeDlg(); toast(`${r.diensten.length} prijzen aangepast per ${dnl(r.van)}`); return render();
+    }
     case 'saveInst': {
       const body = {};
       document.querySelectorAll('[data-inst]').forEach((el) => { body[el.dataset.inst] = el.value; });
@@ -532,6 +564,8 @@ document.addEventListener('change', run(async (e) => {
     return;
   }
   if (t.id === 'm_from' && !$('#m_user').value) { $('#m_user').value = t.value; return; }
+  if (['pcA', 'pcO'].includes(t.id)) return procentVoorbeeld();
+  if (t.id === 'npA' && v('npPct')) { $('#npP').value = metProcent(Number($('#npPct').dataset.basis), num(v('npPct')), Number(t.value)).toFixed(2).replace('.', ','); return; }
   if (t.id === 'fJaar') { filt.jaar = t.value; return render(); }
   if (t.id === 'nbDat' && t.value) {
     dprijzen = await api('GET', '/diensten/prijzen-op/' + t.value);
@@ -546,6 +580,8 @@ document.addEventListener('change', run(async (e) => {
 
 let zoekTimer;
 document.addEventListener('input', (e) => {
+  if (['pcP', 'pcV'].includes(e.target.id)) { clearTimeout(procentVoorbeeld.t); procentVoorbeeld.t = setTimeout(procentVoorbeeld, 250); return; }
+  if (e.target.id === 'npPct') { const p = num(e.target.value); if (e.target.value.trim()) $('#npP').value = metProcent(Number(e.target.dataset.basis), p, Number(v('npA'))).toFixed(2).replace('.', ','); return; }
   if (e.target.id === 'npV') { const b = $('[data-addprijs]'); if (b) prijsHint(+b.dataset.addprijs); return; }
   if (e.target.id !== 'fQ') return;
   filt.q = e.target.value;

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { prijsOp, metEinddata, volgendFactuurnummer, btwUitInclusief, dashboard, dagErvoor, isGeldigeDatum } from '../src/rules.js';
+import { prijsOp, metEinddata, volgendFactuurnummer, btwUitInclusief, dashboard, dagErvoor, isGeldigeDatum, prijsMetProcent } from '../src/rules.js';
 
 test('prijs op datum gebruikt laatste ingangsdatum <= datum', () => {
   const p = [{ van: '2026-07-01', prijs: 42.5 }, { van: '2026-01-01', prijs: 40 }, { van: '2027-01-01', prijs: 45 }];
@@ -54,4 +54,15 @@ test('dashboard: algemene kosten naar rato, netto per uur gewogen', () => {
   assert.equal(d.maanden[0].omzet, 300);
   const gefilterd = dashboard(B, U, 0.3, 'Coaching');
   assert.equal(gefilterd.maanden[0].kosten, 0); // geen coaching-omzet in januari, dus geen algemene kosten
+});
+
+test('prijswijziging met percentage en afronding', () => {
+  // altijd naar boven afronden
+  assert.equal(prijsMetProcent(42.5, 5), 44.63);
+  assert.equal(prijsMetProcent(42.5, 5, 0.1), 44.7);
+  assert.equal(prijsMetProcent(42.5, 5, 0.5), 45);
+  assert.equal(prijsMetProcent(42.5, 5, 1), 45);
+  assert.equal(prijsMetProcent(10, -3, 0.5), 10);
+  assert.equal(prijsMetProcent(40, 10, 0.5), 44);
+  assert.equal(prijsMetProcent(19.99, 10, 0.1), 22);
 });

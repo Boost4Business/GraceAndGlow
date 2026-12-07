@@ -8,6 +8,7 @@ import { openDatabase, leesInstellingen, transactie, STANDAARD_INSTELLINGEN } fr
 import {
   ONDERDELEN, UITGAVE_ONDERDELEN, CATEGORIEEN, BETAALWIJZEN, actiefTarief, btwUitInclusief, isGeldigeDatum,
   prijsOp, metEinddata, volgendFactuurnummer, dashboard, vandaag, round2,
+  AFRONDINGEN, prijsMetProcent, dagErvoor,
 } from './rules.js';
 import { factuurPdf } from './pdf.js';
 import { mailConfig, mailIngesteld, verstuurMail, mailFoutTekst, MAILPROVIDERS } from './mail.js';
@@ -244,6 +245,33 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, env = pro
     const prijs = bedragVeld(req.body?.prijs, 'Prijs');
     db.prepare('INSERT INTO prijzen (dienst_id, van, prijs) VALUES (?, ?, ?) ON CONFLICT(dienst_id, van) DO UPDATE SET prijs = excluded.prijs').run(d.id, van, prijs);
     res.json(dienstMetPrijzen(d));
+  }));
+  // Prijswijziging met percentage voor meerdere diensten tegelijk. Basis = prijs op de dag vóór de ingangsdatum.
+  // Met voorbeeld: true wordt niets opgeslagen en krijg je alleen oud en nieuw per dienst terug.
+  app.post('/api/diensten/prijzen-procent', h((req, res) => {
+    const b = req.body || {};
+    const van = datumVeld(b.van, 'Ingangsdatum');
+    const pct = Number(b.pct);
+    if (!Number.isFinite(pct) || pct <= -100 || pct > 100) fout(400, 'Vul een percentage tussen -99 en 100 in');
+    const stap = Number(b.afronding ?? 0.01);
+    if (!AFRONDINGEN.includes(stap)) fout(400, 'Onbekende afronding');
+    let rows = db.prepare('SELECT * FROM diensten WHERE actief = 1 ORDER BY onderdeel, naam').all();
+    if (b.onderdeel && b.onderdeel !== 'Totaal') rows = rows.filter((d) => d.onderdeel === b.onderdeel);
+    if (Array.isArray(b.ids)) { const ids = b.ids.map(Number); rows = rows.filter((d) => ids.includes(d.id)); }
+    const lijst = [];
+    for (const d of rows) {
+      const prijzen = db.prepare('SELECT van, prijs FROM prijzen WHERE dienst_id = ? ORDER BY van').all(d.id);
+      const oud = prijsOp(prijzen, dagErvoor(van));
+      if (oud == null) continue;
+      lijst.push({ id: d.id, naam: d.naam, onderdeel: d.onderdeel, oud, nieuw: prijsMetProcent(oud, pct, stap) });
+    }
+    if (!b.voorbeeld) {
+      if (!lijst.length) fout(400, 'Geen diensten met een prijs gevonden');
+      const ins = db.prepare('INSERT INTO prijzen (dienst_id, van, prijs) VALUES (?, ?, ?) ON CONFLICT(dienst_id, van) DO UPDATE SET prijs = excluded.prijs');
+      db.exec('BEGIN');
+      try { for (const r of lijst) ins.run(r.id, van, r.nieuw); db.exec('COMMIT'); } catch (e) { db.exec('ROLLBACK'); throw e; }
+    }
+    res.json({ van, pct, afronding: stap, diensten: lijst });
   }));
   // Alleen geplande (toekomstige) prijzen kunnen worden verwijderd.
   app.delete('/api/diensten/:id/prijzen/:van', h((req, res) => {
