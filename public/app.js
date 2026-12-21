@@ -141,7 +141,7 @@ function behTable(list, { klant = true, actie = false } = {}) {
   return `<div class="scroll"><table class="list"><thead><tr><th>Datum</th>${klant ? '<th>Klant</th>' : ''}<th>Dienst</th><th class="num">Uren</th><th class="num">Bedrag</th><th>Status</th>${actie ? '<th></th>' : ''}</tr></thead><tbody>
   ${list.map((b) => `<tr class="click" data-beh="${b.id}" tabindex="0"><td class="xh nw">${dnl(b.datum)}</td>
     ${klant ? `<td class="a nw">${esc(b.klant_naam)}</td>` : ''}
-    <td class="${klant ? 'c' : 'a'}">${dot(b.onderdeel)}${esc(b.omschrijving)}<span class="m"> · ${dnl(b.datum)}</span></td>
+    <td class="${klant ? 'c' : 'a'}">${dot(b.onderdeel)}${esc(b.omschrijving)}<span class="m"> · ${dnl(b.datum)}</span>${b.opmerking ? `<span class="opm" title="${esc(b.opmerking)}">${esc(b.opmerking)}</span>` : ''}</td>
     <td class="num xh">${nl(b.duur)}</td><td class="num b">${eur(b.prijs)}</td><td class="d">${behSt(b)}</td>
     ${actie ? `<td class="e">${b.factuur_id || b.betaald_op || !mag('facturen') ? '' : `<button class="btn sm ghost" data-mkfac="${b.id}">Factureren</button>`}</td>` : ''}</tr>`).join('')}
   </tbody></table></div>`;
@@ -210,7 +210,7 @@ const VIEWS = {
     const onb = L.filter((b) => !b.factuur_id && !b.betaald_op).length;
     return `<div class="head"><div><h1>Behandelingen</h1><p>${L.length} behandelingen${filt.bet ? '' : ` · ${onb} zonder factuur en nog niet betaald`}</p></div>
       <div class="row-actions nowrap">${mag('facturen') ? '<button class="btn ghost" data-act="facKeuze">Factureren</button>' : ''}<button class="btn" data-act="newBeh">+ Nieuwe behandeling</button></div></div>
-      <div class="filters"><input id="fQ" placeholder="Zoek klant of dienst" value="${esc(filt.q)}" aria-label="Zoeken">${ondSel()}${perSel()}<select id="fBet" aria-label="Betaald">${opts(['', '0'], filt.bet, { '': 'Alle behandelingen', 0: 'Onbetaald' })}</select></div>
+      <div class="filters"><input id="fQ" placeholder="Zoek klant, dienst of opmerking" value="${esc(filt.q)}" aria-label="Zoeken">${ondSel()}${perSel()}<select id="fBet" aria-label="Betaald">${opts(['', '0'], filt.bet, { '': 'Alle behandelingen', 0: 'Onbetaald' })}</select></div>
       <div class="card">${behTable(L)}</div>`;
   },
 
@@ -583,6 +583,7 @@ async function newBeh(klantId) {
     <div><label for="nbKl">Klant</label><select id="nbKl"><option value="">Kies een klant…</option>${dKlanten.map((k) => `<option value="${k.id}" ${k.id == klantId ? 'selected' : ''}>${esc(k.voornaam + ' ' + k.achternaam)} (${k.nummer})</option>`).join('')}</select>
     <a href="#" data-act="quickKlant" style="color:var(--berry);font-size:14px">+ nieuwe klant</a></div></div>
     <h3 style="margin:18px 0 8px;font-size:16px">Diensten</h3><div id="lines"></div><button class="btn sm ghost" data-act="addLine" style="margin-top:8px">+ Dienst toevoegen</button><p class="note" id="nbTot"></p>
+    <div class="form" style="margin-top:14px"><div class="full"><label for="nbOpm">Opmerking behandelaar (bijv. gebruikte producten; komt niet op de factuur)</label><textarea id="nbOpm" rows="3"></textarea></div></div>
     ${betaaldVelden('nb', null)}`,
   mag('facturen') ? `<button class="btn ghost" data-close>Annuleren</button><button class="btn ghost" data-act="saveBeh">Opslaan</button><button class="btn" data-act="saveBehFac" id="nbFac">Opslaan en factureren</button>`
     : `<button class="btn ghost" data-close>Annuleren</button><button class="btn" data-act="saveBeh">Opslaan</button>`);
@@ -599,7 +600,7 @@ async function saveBeh(factureren) {
   const klant_id = Number(v('nbKl'));
   if (!klant_id) return toast('Kies een klant');
   const betaald = !factureren && $('#nbBet')?.checked ? { betaalwijze: v('nbBw'), betaald_op: v('nbBd') } : null;
-  const r = await api('POST', '/behandelingen', { datum: v('nbDat'), klant_id, regels: draft, factureren, betaald });
+  const r = await api('POST', '/behandelingen', { datum: v('nbDat'), klant_id, regels: draft, opmerking: v('nbOpm'), factureren, betaald });
   closeDlg();
   if (factureren && r.facturen.length) { await render(); return showFac(r.facturen[0].id); }
   toast(`${r.behandelingen.length} behandeling(en) opgeslagen`);
@@ -656,14 +657,16 @@ function showBeh(id) {
   const kop = `<p class="sub">${tag(b.onderdeel)} <a href="#" data-klant="${b.klant_id}">${esc(b.klant_naam)}</a> · ${behSt(b)}${b.factuur_nummer ? ` · factuur <a href="#" data-fac="${b.factuur_id}">${esc(b.factuur_nummer)}</a>` : ''}</p>`;
   if (vast) {
     return openDlg(`Behandeling ${b.nummer}`, `${kop}<dl class="info"><dt>Dienst</dt><dd>${esc(b.omschrijving)}</dd><dt>Datum</dt><dd>${dnl(b.datum)}</dd><dt>Uren</dt><dd>${nl(b.duur)}</dd><dt>Prijs incl. btw</dt><dd>${eur(b.prijs)}</dd></dl>
-      <p class="note">Deze behandeling staat op een verzonden of betaalde factuur en kan niet meer worden gewijzigd.</p>`,
-    `<button class="btn ghost" data-close>Sluiten</button><button class="btn" data-fac="${b.factuur_id}">Factuur bekijken</button>`);
+      <p class="note">Deze behandeling staat op een verzonden of betaalde factuur en kan niet meer worden gewijzigd. Alleen de opmerking kun je nog aanpassen.</p>
+      <div class="form" style="margin-top:14px"><div class="full"><label for="ebOpm">Opmerking behandelaar (bijv. gebruikte producten; komt niet op de factuur)</label><textarea id="ebOpm" rows="3">${esc(b.opmerking || '')}</textarea></div></div>`,
+    `<button class="btn ghost" data-close>Sluiten</button><button class="btn ghost" data-saveopm="${b.id}">Opmerking opslaan</button><button class="btn" data-fac="${b.factuur_id}">Factuur bekijken</button>`);
   }
   openDlg(`Behandeling ${b.nummer}`, `${kop}<div class="form">
     <div class="full"><label for="ebO">Dienst (omschrijving)</label><input id="ebO" value="${esc(b.omschrijving)}"></div>
     <div><label for="ebD">Datum</label><input id="ebD" type="date" value="${b.datum}"></div>
     <div><label for="ebU">Uren</label><input id="ebU" value="${dec(b.duur)}" inputmode="decimal"></div>
-    <div><label for="ebP">Prijs incl. btw</label><input id="ebP" value="${Number(b.prijs).toFixed(2).replace('.', ',')}" inputmode="decimal"></div></div>
+    <div><label for="ebP">Prijs incl. btw</label><input id="ebP" value="${Number(b.prijs).toFixed(2).replace('.', ',')}" inputmode="decimal"></div>
+    <div class="full"><label for="ebOpm">Opmerking behandelaar (bijv. gebruikte producten; komt niet op de factuur)</label><textarea id="ebOpm" rows="3">${esc(b.opmerking || '')}</textarea></div></div>
     ${b.factuur_id ? '<p class="note">De betaalstatus volgt de factuur.</p>' : betaaldVelden('eb', b)}
     <p class="note">Het btw-tarief blijft zoals het was bij het vastleggen.</p>`,
   `<button class="btn ghost danger" data-delbeh="${id}">Verwijderen</button>${b.factuur_id || b.betaald_op || !mag('facturen') ? '' : `<button class="btn ghost" data-mkfac="${b.id}">Factureren</button>`}<button class="btn" data-savebeh="${id}">Opslaan</button>`);
@@ -785,7 +788,8 @@ async function afsRond(id) {
   if (!draft.length) draft = [line(dDiensten[0].id)];
   openDlg('Afspraak afronden', `<p class="sub"><b>${esc(a.klant_naam)}</b> · ${datumLang(a.datum)} · ${a.begin} uur</p>
     <p class="note" style="margin-top:0">Dit wordt vastgelegd als behandeling(en) tegen de prijs van ${dnl(a.datum)}. Pas aan wat anders ging dan gepland.</p>
-    <div id="lines"></div><button class="btn sm ghost" data-act="addLine" style="margin-top:8px">+ Dienst toevoegen</button><p class="note" id="nbTot"></p>`,
+    <div id="lines"></div><button class="btn sm ghost" data-act="addLine" style="margin-top:8px">+ Dienst toevoegen</button><p class="note" id="nbTot"></p>
+    <div class="form" style="margin-top:14px"><div class="full"><label for="nbOpm">Opmerking behandelaar (bijv. gebruikte producten; komt niet op de factuur)</label><textarea id="nbOpm" rows="3"></textarea></div></div>`,
   `<button class="btn ghost" data-afsview="${a.id}">Terug</button>${mag('facturen') ? `<button class="btn ghost" data-afsklaar="${a.id}">Afronden</button><button class="btn" data-afsklaar="${a.id}" data-metfac="1">Afronden en factureren</button>` : `<button class="btn" data-afsklaar="${a.id}">Afronden</button>`}`);
   drawLines();
 }
@@ -989,7 +993,7 @@ document.addEventListener('click', run(async (e) => {
     if (draft.some((l) => !l.prijs && l.prijs !== 0)) return toast('Vul de prijzen in');
     t.disabled = true;
     try {
-      const r = await api('POST', `/afspraken/${d.afsklaar}/afronden`, { regels: draft, factureren: !!d.metfac });
+      const r = await api('POST', `/afspraken/${d.afsklaar}/afronden`, { regels: draft, opmerking: v('nbOpm'), factureren: !!d.metfac });
       closeDlg(); await render();
       if (r.facturen.length) return showFac(r.facturen[0].id);
       return toast(`Afgerond: ${r.behandelingen.length} behandeling(en) vastgelegd`);
@@ -1044,8 +1048,9 @@ document.addEventListener('click', run(async (e) => {
   if (d.gebr) return gebrForm(+d.gebr);
   if ('savegebr' in d) return saveGebr(d.savegebr ? +d.savegebr : null);
   if (d.itab) { instTab = d.itab; if (location.hash !== '#instellingen') { location.hash = 'instellingen'; return; } return render(); }
-  if (d.savebeh) { await api('PUT', '/behandelingen/' + d.savebeh, { omschrijving: v('ebO'), datum: v('ebD'), duur: num(v('ebU')), prijs: num(v('ebP')),
+  if (d.savebeh) { await api('PUT', '/behandelingen/' + d.savebeh, { omschrijving: v('ebO'), datum: v('ebD'), duur: num(v('ebU')), prijs: num(v('ebP')), opmerking: v('ebOpm'),
     ...($('#ebBet') ? { betaald: $('#ebBet').checked, betaalwijze: v('ebBw'), betaald_op: v('ebBd') } : {}) }); closeDlg(); toast('Behandeling opgeslagen'); return render(); }
+  if (d.saveopm) { await api('PUT', `/behandelingen/${d.saveopm}/opmerking`, { opmerking: v('ebOpm') }); closeDlg(); toast('Opmerking opgeslagen'); return render(); }
   if (d.delbeh) { if (t.dataset.zeker !== '1') { t.dataset.zeker = '1'; t.textContent = 'Zeker weten?'; return; } await api('DELETE', '/behandelingen/' + d.delbeh); closeDlg(); toast('Behandeling verwijderd'); return render(); }
   if (d.editklant) return klantForm(+d.editklant);
   if ('saveklant' in d) return saveKlant(d.saveklant ? +d.saveklant : null, d.terug);

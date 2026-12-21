@@ -55,6 +55,7 @@ CREATE TABLE IF NOT EXISTS behandelingen (
   btw_tarief REAL NOT NULL DEFAULT 0,
   btw REAL NOT NULL DEFAULT 0,
   factuur_id INTEGER REFERENCES facturen(id) ON DELETE SET NULL,
+  opmerking TEXT NOT NULL DEFAULT '',
   aangemaakt TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE TABLE IF NOT EXISTS uitgaven (
@@ -226,6 +227,8 @@ export function openDatabase(dataDir, { profiel } = {}) {
   if (!db.prepare('PRAGMA table_info(gebruikers)').all().some((c) => c.name === 'modules')) db.exec('ALTER TABLE gebruikers ADD COLUMN modules TEXT');
   const behKol = db.prepare('PRAGMA table_info(behandelingen)').all().map((c) => c.name);
   if (!behKol.includes('betaald_op')) db.exec('ALTER TABLE behandelingen ADD COLUMN betaald_op TEXT; ALTER TABLE behandelingen ADD COLUMN betaalwijze TEXT');
+  // Migratie v1.22: opmerking van de behandelaar bij een behandeling (bijv. gebruikte producten)
+  if (!behKol.includes('opmerking')) db.exec("ALTER TABLE behandelingen ADD COLUMN opmerking TEXT NOT NULL DEFAULT ''");
   if (!db.prepare('PRAGMA table_info(uitgaven)').all().some((c) => c.name === 'factuurnummer')) db.exec("ALTER TABLE uitgaven ADD COLUMN factuurnummer TEXT NOT NULL DEFAULT ''");
 
   const P = !bestaand && PROFIELEN[profiel];
