@@ -61,6 +61,12 @@ test('volledige flow: klant, prijswijziging, behandeling, factuur, betaling', as
   await api('POST', `/api/facturen/${f.id}/status`, { status: 'betaald', betaalwijze: 'Pin' });
   assert.equal((await api('PUT', `/api/behandelingen/${aug.behandelingen[0].id}`, { prijs: 1 })).status, 409);
   assert.equal((await api('DELETE', `/api/facturen/${f.id}`)).status, 409);
+  // opmerking van de behandelaar blijft te wijzigen, ook op een betaalde factuur, en komt niet op de factuur
+  const opm = await api('PUT', `/api/behandelingen/${aug.behandelingen[0].id}/opmerking`, { opmerking: 'OPI Bubble Bath, topcoat' });
+  assert.equal(opm.status, 200);
+  assert.equal(opm.body.opmerking, 'OPI Bubble Bath, topcoat');
+  assert.equal(opm.body.prijs, aug.behandelingen[0].prijs);
+  assert.equal((await api('GET', '/api/behandelingen?q=Bubble')).body.length, 1);
   // tweede factuur krijgt volgend nummer
   const f2 = (await api('POST', '/api/facturen', { behandeling_ids: [mei.behandelingen[0].id], datum: '2026-05-10' })).body;
   assert.equal(f2[0].nummer, '2026-0002');
@@ -241,9 +247,10 @@ test('agenda: plannen, overlap, verzetten, annuleren en afronden tot behandeling
   assert.equal((await api('POST', `/api/afspraken/${b.id}/annuleren`)).body.status, 'geannuleerd');
   assert.equal((await api('DELETE', `/api/afspraken/${b.id}`)).status, 200);
   // afronden: behandeling tegen de prijs van die dag, met factuur
-  const r = await api('POST', `/api/afspraken/${a.body.id}/afronden`, { factureren: true });
+  const r = await api('POST', `/api/afspraken/${a.body.id}/afronden`, { factureren: true, opmerking: 'Gellak rood 12' });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.equal(r.body.afspraak.status, 'afgerond');
+  assert.equal(r.body.behandelingen[0].opmerking, 'Gellak rood 12');
   assert.equal(r.body.behandelingen[0].datum, '2026-12-10');
   assert.equal(r.body.behandelingen[0].prijs, d[0].huidige_prijs);
   assert.equal(r.body.facturen.length, 1);

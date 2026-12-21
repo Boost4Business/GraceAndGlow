@@ -523,13 +523,13 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
     if (req.query.klant) { w.push('b.klant_id = ?'); p.push(Number(req.query.klant)); }
     if (req.query.open === '1') w.push('b.factuur_id IS NULL');
     if (req.query.betaald === '0') w.push('b.factuur_id IS NULL AND b.betaald_op IS NULL');
-    if (req.query.q) { w.push("(k.voornaam || ' ' || k.achternaam LIKE ? OR b.omschrijving LIKE ?)"); p.push(`%${req.query.q}%`, `%${req.query.q}%`); }
+    if (req.query.q) { w.push("(k.voornaam || ' ' || k.achternaam LIKE ? OR b.omschrijving LIKE ? OR b.opmerking LIKE ?)"); p.push(`%${req.query.q}%`, `%${req.query.q}%`, `%${req.query.q}%`); }
     const lim = Math.min(Number(req.query.limit) || 1000, 5000);
     res.json(db.prepare(`${behSql} ${w.length ? 'WHERE ' + w.join(' AND ') : ''} ORDER BY b.datum DESC, b.id DESC LIMIT ${lim}`).all(...p));
   }));
-  // Body: {datum, klant_id, regels: [{dienst_id, duur?, prijs?, omschrijving?}], factureren?: bool}
-  // regels: [{dienst_id, duur?, prijs?, omschrijving?}]; prijs standaard die van de behandeldatum
-  function maakBehandelingen(datum, klantId, regels) {
+  // regels: [{dienst_id, duur?, prijs?, omschrijving?, opmerking?}]; prijs standaard die van de behandeldatum.
+  // opmerking: opmerking van de behandelaar voor alle regels (een regel kan een eigen opmerking hebben).
+  function maakBehandelingen(datum, klantId, regels, opmerking = '') {
     const klant = db.prepare('SELECT id FROM klanten WHERE id = ? AND gearchiveerd = 0').get(klantId) || fout(400, 'Kies een klant');
     if (!Array.isArray(regels) || !regels.length) fout(400, 'Voeg minstens één dienst toe');
     const tarief = actiefTarief(inst());
@@ -540,16 +540,17 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
         : standaard ?? fout(400, `Geen prijs voor ${d.naam} op ${datum}`);
       const duur = r.duur !== undefined && r.duur !== null && r.duur !== '' ? bedragVeld(r.duur, 'Duur') : d.duur;
       const oms = tekst(r.omschrijving, 300) || d.naam;
-      return db.prepare(`INSERT INTO behandelingen (datum, klant_id, dienst_id, omschrijving, onderdeel, duur, prijs, btw_tarief, btw)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(datum, klant.id, d.id, oms, d.onderdeel, duur, prijs, tarief, btwUitInclusief(prijs, tarief)).lastInsertRowid;
+      const opm = tekst(r.opmerking ?? opmerking, 2000);
+      return db.prepare(`INSERT INTO behandelingen (datum, klant_id, dienst_id, omschrijving, onderdeel, duur, prijs, btw_tarief, btw, opmerking)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(datum, klant.id, d.id, oms, d.onderdeel, duur, prijs, tarief, btwUitInclusief(prijs, tarief), opm).lastInsertRowid;
     }));
   }
-  // Body: {datum, klant_id, regels: [{dienst_id, duur?, prijs?, omschrijving?}], factureren?: bool}
+  // Body: {datum, klant_id, regels: [{dienst_id, duur?, prijs?, omschrijving?}], opmerking?, factureren?: bool}
   app.post('/api/behandelingen', h((req, res) => {
     const b = req.body || {};
     const datum = datumVeld(b.datum, 'Datum');
     if (b.factureren && !magModule(req, 'facturen')) fout(403, 'Factureren staat voor jou niet aan');
-    const ids = maakBehandelingen(datum, b.klant_id, b.regels);
+    const ids = maakBehandelingen(datum, b.klant_id, b.regels, b.opmerking);
     let facturen = [];
     if (b.factureren && !b.betaald) facturen = maakFacturenVoor(ids, datum);
     else if (b.betaald) ids.forEach((id) => zetBetaald(id, { betaald: true, ...b.betaald }, datum));
@@ -580,6 +581,13 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
     db.prepare('UPDATE behandelingen SET datum = ?, prijs = ?, duur = ?, omschrijving = ?, btw = ? WHERE id = ?')
       .run(datum, prijs, duur, oms, btwUitInclusief(prijs, r.btw_tarief), r.id);
     if ('betaald' in b && !r.factuur_id) zetBetaald(r.id, b, datum);
+    if (b.opmerking !== undefined) db.prepare('UPDATE behandelingen SET opmerking = ? WHERE id = ?').run(tekst(b.opmerking, 2000), r.id);
+    res.json(db.prepare(`${behSql} WHERE b.id = ?`).get(r.id));
+  }));
+  // Opmerking van de behandelaar: altijd te wijzigen, ook als de behandeling op een verzonden factuur staat (komt niet op de factuur)
+  app.put('/api/behandelingen/:id/opmerking', h((req, res) => {
+    const r = db.prepare('SELECT id FROM behandelingen WHERE id = ?').get(req.params.id) || fout(404, 'Behandeling niet gevonden');
+    db.prepare('UPDATE behandelingen SET opmerking = ? WHERE id = ?').run(tekst(req.body?.opmerking, 2000), r.id);
     res.json(db.prepare(`${behSql} WHERE b.id = ?`).get(r.id));
   }));
   app.delete('/api/behandelingen/:id', h((req, res) => {
@@ -690,13 +698,13 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
     res.json(afspraak(a.id));
   }));
   // Afronden: de afspraak wordt behandeling(en) tegen de prijs van die dag (aan te passen), eventueel meteen gefactureerd.
-  // Body: {regels?: [{dienst_id, duur?, prijs?}], factureren?: bool}
+  // Body: {regels?: [{dienst_id, duur?, prijs?}], opmerking?, factureren?: bool}
   app.post('/api/afspraken/:id/afronden', h((req, res) => {
     const a = afspraak(req.params.id);
     if (a.status !== 'gepland') fout(409, a.status === 'afgerond' ? 'Deze afspraak is al afgerond' : 'Deze afspraak is geannuleerd');
     if (req.body?.factureren && !magModule(req, 'facturen')) fout(403, 'Factureren staat voor jou niet aan');
     const regels = Array.isArray(req.body?.regels) && req.body.regels.length ? req.body.regels : a.diensten.map((d) => ({ dienst_id: d.dienst_id }));
-    const ids = maakBehandelingen(a.datum, a.klant_id, regels);
+    const ids = maakBehandelingen(a.datum, a.klant_id, regels, req.body?.opmerking);
     db.prepare("UPDATE afspraken SET status = 'afgerond' WHERE id = ?").run(a.id);
     const facturen = req.body?.factureren ? maakFacturenVoor(ids, a.datum) : [];
     res.json({ afspraak: afspraak(a.id), behandelingen: ids.map((id) => db.prepare(`${behSql} WHERE b.id = ?`).get(id)), facturen });
@@ -1115,7 +1123,7 @@ export function createApp({ dataDir, wachtwoord, cookieSecure = false, backupDir
     // per soort: zie moduleNodig
     klanten: () => db.prepare("SELECT printf('K%03d', id) AS nummer, voornaam, achternaam, straat, huisnummer, postcode, plaats, email, telefoon, geboortedatum, opmerking FROM klanten WHERE gearchiveerd = 0").all(),
     behandelingen: () => db.prepare(`SELECT printf('B%04d', b.id) AS nummer, b.datum, k.voornaam || ' ' || k.achternaam AS klant, b.onderdeel, b.omschrijving, b.duur AS uren,
-      b.prijs AS prijs_incl_btw, b.btw, round(b.prijs - b.btw, 2) AS omzet_excl_btw, f.nummer AS factuur FROM behandelingen b JOIN klanten k ON k.id = b.klant_id LEFT JOIN facturen f ON f.id = b.factuur_id ORDER BY b.datum`).all(),
+      b.prijs AS prijs_incl_btw, b.btw, round(b.prijs - b.btw, 2) AS omzet_excl_btw, f.nummer AS factuur, b.opmerking FROM behandelingen b JOIN klanten k ON k.id = b.klant_id LEFT JOIN facturen f ON f.id = b.factuur_id ORDER BY b.datum`).all(),
     facturen: () => db.prepare(`SELECT f.nummer, f.datum, k.voornaam || ' ' || k.achternaam AS klant, f.onderdeel, f.status, f.betaald_op, f.betaalwijze,
       (SELECT SUM(prijs) FROM behandelingen b WHERE b.factuur_id = f.id) AS totaal_incl_btw, (SELECT SUM(btw) FROM behandelingen b WHERE b.factuur_id = f.id) AS btw
       FROM facturen f JOIN klanten k ON k.id = f.klant_id ORDER BY f.nummer`).all(),
